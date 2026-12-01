@@ -48,6 +48,7 @@
 | 设计 | 取舍 | 重新考虑的条件 |
 | --- | --- | --- |
 | Qwen + RAG + 专用模型在每步串行 | **移出主线**；规则用本地结构化数据 | 小模型在真实局面验证有清晰增益，且设备资源足够 |
+| 单个4B端侧视觉语言模型 | **允许独立实验，不进入主线依赖**；只辅助区域理解、复杂视觉歧义和简短解释 | 目标平板上确实能运行，且识别收益足以抵消内存、延迟与存储成本 |
 | 多头 Policy/Value/Risk/Outcome 的自训练、蒸馏平台 | **暂不做** | 未来明确决定自行训练、拥有合法牌谱与评估环境 |
 | 完整 ISMCTS、信念状态求解、CVaR 风险优化 | **仅作论文备选** | 已见牌时序与结算可靠，能验证风险预测及收益改善 |
 | 不校准就把 `w1E + w2U + w3F - w4R + w5M` 当统一决策 | **不默认采用** | 同场景指标标定与消融实测证明优于独立策略或基线 |
@@ -74,6 +75,40 @@
 - 保留真正必要的牌局规则、系统权限、文件存在与安装签名兼容性，避免把基本功能检查误当作多余门控。
 - 未来功能可以直接小步实现和测试，不需要先完成一整套架构设计文档。
 
+## 6.1 端侧 4B 视觉语言模型实验（2026-12-01）
+
+这是一个独立实验方向，不改变现有 Android 悬浮窗、YOLO ONNX 和规则决策主线。
+
+- 模型职责：理解游戏画面、定位本人手牌/牌河/副露/回合区域，辅助处理模糊牌面和简单解释。YOLO/模板仍负责快速牌面检测；VLM 不负责每帧检测，也不直接决定弃牌、番数或胜率。
+- 局面来源：VLM 输出的是候选区域/牌面观察，仍由现有牌数、牌面、定缺、国标8番和 GameState 规则检查确认；不确定时交给用户修正。
+- 调用频率：按用户触发、布局变化或 YOLO 难以判断时调用，不做每帧/持续高频 4B 推理。
+- 模型交付：4B 权重约数 GB，不打进基础 APK；用户按需下载一次，放在应用私有模型目录，下载后可离线使用。基础 APK 在没有 VLM 权重时仍完整可用。
+- 不做：不训练、微调、蒸馏，不增加 RAG，不同时常驻多个 VLM，不让 VLM 代替规则引擎或现有 AnalysisResult。
+
+候选与当前判断：
+
+| 候选 | 适合的工作 | 当前判断 |
+| --- | --- | --- |
+| [Xiaomi-Lens-0](https://github.com/xiaomi-research/xiaomi-lens-0) | 4B 视觉定位、指代分割、像素级区域理解 | 最值得先验证视觉能力。官方推理依赖 CUDA/BF16/FlashAttention-2；社区 MNN INT4 版本约 4.1GB，公开 CPU 测试约 53 秒且峰值 RSS 约 20GB（Apple M5 Pro），不能据此认定能在平板运行。 |
+| [Gemma 4 E4B + LiteRT-LM](https://developers.google.com/edge/litert-lm/models/gemma-4) | 面向移动/边缘端的图像理解和简单推理 | **优先 Android 部署基线**。官方 LiteRT-LM 支持 Android；模型约 3.65GB。Google 公布的是 Samsung S26 Ultra 数据，不代表 TB710FU 实测。Apache-2.0。 |
+| [Qwen3.5-4B + MNN](https://github.com/alibaba/MNN) | 通用多模态理解、结构化输出 | Android/MNN 备选；MNN 已支持 Qwen3.5 系列，但没有 Xiaomi-Lens-0 的专用 mask decoder。 |
+| [SmolVLM2-2.2B Qualcomm](https://huggingface.co/qualcomm/SmolVLM2-2.2B-Instruct) | 较小的图像问答/OCR/描述 | Snapdragon 平台的轻量回退候选，需确认当前模型卡的许可与实际部署限制。 |
+
+Lenovo TB710FU 使用 Snapdragon 8 Gen 3，公开规格存在 8GB/12GB 内存版本；实际可用内存必须在目标设备上读取，不能按型号推断。Xiaomi-Lens-0 的社区 MNN CPU 包公开峰值内存远高于这类平板的物理内存，因此先在开发机检查能力，再决定是否尝试设备移植；不要为了“部署4B”把模型强行塞进 APK。
+
+本轮实验只需用少量代表性麻将游戏截图和真实牌桌照片，对比：
+1. 能否定位本人手牌、牌河、副露及游戏区域。
+2. 能否返回正确的牌面候选和区域框/掩码。
+3. 对遮挡、选中牌、相似牌的表现。
+4. 在 TB710FU 上能否加载、单图耗时、内存占用和是否影响游戏/悬浮窗。
+
+优先先试 **Gemma 4 E4B + LiteRT-LM Android**，同时在开发机试 **Xiaomi-Lens-0 MNN INT4** 的视觉定位能力；若设备和时间允许，再比较 Qwen3.5-4B + MNN。实验后只保留一个真正适合本项目的运行时。没有可用的设备性能时，保留 YOLO + 规则引擎，不阻塞悬浮窗。
+
+参考：
+- [Xiaomi-Lens-0 官方项目](https://github.com/xiaomi-research/xiaomi-lens-0) / [技术报告](https://arxiv.org/abs/2610.23279)
+- [Xiaomi-Lens-0 MNN INT4 社区转换](https://huggingface.co/yunfengwang/Xiaomi-Lens-0-MNN-int4)
+- [Gemma 4 LiteRT-LM Android 支持与性能](https://developers.google.com/edge/litert-lm/models/gemma-4)
+- [MNN Android 与 Qwen3.5 支持](https://github.com/alibaba/MNN)
 ## 7. 变更边界
 
 - **本文件**：长期产品决策与保留的备选想法；除非重新讨论取舍，尽量不动。
