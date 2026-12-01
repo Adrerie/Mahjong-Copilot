@@ -6,6 +6,7 @@ on:
       - main
       - 'plan/**'
       - 'feat/**'
+      - 'experiment/**'
     tags:
       - 'v*'
   pull_request:
