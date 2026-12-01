@@ -2,10 +2,10 @@
 
 产品取舍见 [PRODUCT_DECISIONS.md](../PRODUCT_DECISIONS.md)，开发约束见 [AGENTS.md](../AGENTS.md)，第三方模型声明见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
-本文件是**本地 Codex 的唯一执行计划**。不要再把长任务提示放到聊天里，不另建 roadmap、验收矩阵、模型门控或架构文档。复杂任务直接按这里的顺序成批推进；简单 Bug 在执行过程中直接修。
+本文件是**本地 Codex 的唯一执行计划**。不要再把长任务提示放到聊天里，不另建 roadmap、验收矩阵、模型门控或架构文档。复杂任务直接按这里的顺序成批推进；简单 Bug 在执行过程中直接修。 本分支额外包含一次受控的4B端侧视觉模型实验，详见第10.1节；它不改变现有 YOLO/规则/悬浮窗主线。
 
-当前开发分支：`feat/mcr-screenshot-import-20261012`  
-当前 PR：[PR #3](https://github.com/Adrerie/Mahjong-Copilot/pull/3)
+当前实验分支：`experiment/on-device-vlm-4b`  
+实验基线：PR #3 的 head `38b4f5795f2cafe3cf4bca0904923019716b6334`；本分支从该提交新建，保留 PR #3 原分支不动。
 
 ---
 
@@ -67,7 +67,7 @@
 - 新数据库。
 - Event Sourcing。
 - 通用游戏视觉 Agent。
-- Qwen / RAG。
+- RAG、多 VLM 常驻/串联、把 VLM 直接当出牌决策器。
 - 自训练 / 微调 / 蒸馏。
 - 多头策略网络。
 - ISMCTS / CVaR 大型求解。
@@ -654,6 +654,53 @@ Android MediaProjection
 
 ---
 
+# 10.1 端侧 4B 视觉语言模型实验（本分支新增）
+
+本分支用于验证一个可选的端侧视觉模型，不替代 YOLO，也不阻塞悬浮窗主线。
+
+## 目标与边界
+
+- 让模型理解游戏画面、定位本人手牌/牌河/副露/回合区域，并辅助解释模糊视觉信息。
+- YOLO ONNX 继续负责快速检测；4B VLM 只在用户点击、布局变化或识别不确定时调用，不做每帧推理。
+- VLM 只返回视觉候选和简单描述。牌数、牌面合法性、国标8番、四川定缺、弃牌推荐仍走现有代码。
+- 4B 权重不打进基础 APK。模型按需下载到应用私有目录，下载后离线使用；没有模型时原有功能照常运行。
+- 不训练、微调、蒸馏，不引入 RAG，不同时接入多个运行时。
+
+## 候选顺序
+
+1. **Gemma 4 E4B + LiteRT-LM**：优先验证 Android 运行。LiteRT-LM 官方支持 Android，模型约 3.65GB。官方速度数据来自 Samsung S26 Ultra，只作参考。
+2. **Xiaomi-Lens-0 + MNN INT4**：优先验证它的区域定位/分割价值。社区包约 4.1GB，公开 CPU 测试峰值 RSS 约 20GB、单图约 53 秒（Apple M5 Pro），不应假设能在 TB710FU 上运行。
+3. **Qwen3.5-4B + MNN**：标准多模态基线，MNN 已支持 Qwen3.5 系列。
+4. **SmolVLM2-2.2B Qualcomm**：若4B模型资源占用太高，再作为较小回退候选。
+
+TB710FU 是 Snapdragon 8 Gen 3 平板，公开规格有 8GB/12GB 版本。先通过 ADB 看实际内存，不按型号猜测。
+
+## 实际推进顺序
+
+1. 用少量已有麻将截图和实拍照片先在开发机运行 Xiaomi-Lens-0 MNN INT4，观察手牌/牌河/副露区域定位、牌面候选和遮挡表现。
+2. 在 TB710FU 上先运行 Gemma 4 E4B LiteRT-LM Android 示例，输入同一张游戏截图；再视情况试 Qwen3.5-4B MNN。只选一个运行时继续集成。
+3. 若 Xiaomi-Lens-0 MNN 设备内存不适合，停止移植，不要为了它改造整个应用；保留它作为视觉研究候选。
+4. 选定运行时后，新增最小 Android 原生桥接：加载本地模型、传入当前截图/裁剪区域、返回文字和框/掩码；TypeScript 将结果转成现有观察数据。
+5. 将模型用于区域理解和识别纠错，不让它直接产生未经规则验证的出牌动作。悬浮窗继续复用现有 `AnalysisResult` 展示牌型、番型潜力、向听、进张和推荐理由。
+6. 若4B模型影响游戏流畅度或内存，改用 SmolVLM2 或继续使用 YOLO/模板，不影响主线。
+
+## 本地实验命令
+
+开发机先试 Xiaomi-Lens-0（首次会下载约 4.1GB，CPU 推理内存需求很高）：
+
+```powershell
+uvx xiaomi-lens-mnn --image "D:\\mahjong\\sample.png" --precision int4 --describe "Locate the player's hand tiles, discard rivers and exposed melds. Return boxes and masks."
+```
+
+Android 侧读取目标设备基本信息：
+
+```powershell
+adb devices
+adb shell getprop ro.soc.model
+adb shell cat /proc/meminfo
+```
+
+Gemma 4 E4B 的 Android 示例和模型入口见 [LiteRT-LM 官方文档](https://developers.google.com/edge/litert-lm/models/gemma-4)。不要将模型权重放进 `android/app/src/main/assets` 或基础 APK。
 # 11. 规则继续补，但不重构引擎
 
 实际使用发现明显错误就直接修。
@@ -766,11 +813,11 @@ Pop-Location
 
 # 15. Git 提交
 
-整个工作继续在：
+本轮实验继续在：
 
-`feat/mcr-screenshot-import-20261012`
+`experiment/on-device-vlm-4b`
 
-不要修改 `main`。
+不要修改 `main`，不要把实验提交推回 PR #3 原分支。
 
 不要每个小修改一个 commit。
 
@@ -782,7 +829,7 @@ feat(overlay): add MediaProjection floating in-game advice
 fix(android): resolve device issues found during overlay testing
 ```
 
-推送 PR #3，不自动合并，不创建 Tag。
+推送本实验分支；本轮不合并 PR #3、不修改其原分支、不创建 Tag。实验完成后再决定是否单独开 PR。
 
 ---
 
@@ -801,7 +848,10 @@ fix(android): resolve device issues found during overlay testing
 - 出现的真实 Bug 与已修问题。
 - 尚未解决的真实阻塞。
 - 最终 commit SHA。
-- PR #3 CI 结果。
+- 当前实验分支 CI 结果。
+- 测试的 VLM、推理运行时和模型大小。
+- Lenovo TB710FU 是否成功加载、单图延迟、内存和对游戏流畅度的影响。
+- 是否值得继续集成，或退回 YOLO/SmolVLM2。
 
 不要重新写一篇架构设计。
 
