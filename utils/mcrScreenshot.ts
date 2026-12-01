@@ -47,10 +47,10 @@ export const REFERENCE_GLYPHS: Record<string, string[]> = {
 const CACHE_KEY = 'mahjong-game-glyphs-v1';
 const validGlyph = (glyph: unknown): glyph is string =>
   typeof glyph === 'string' && /^[0-9a-f]{192}$/.test(glyph);
-export const loadVerifiedGlyphs = (): Record<string, string[]> => {
+export const loadVerifiedGlyphs = (storageKey = CACHE_KEY): Record<string, string[]> => {
   try {
     if (typeof window === 'undefined') return {};
-    const data: unknown = JSON.parse(window.localStorage.getItem(CACHE_KEY) ?? '{}');
+    const data: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? '{}');
     if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
     const result: Record<string, string[]> = {};
     for (const [key, raw] of Object.entries(data)) {
@@ -63,16 +63,16 @@ export const loadVerifiedGlyphs = (): Record<string, string[]> => {
   }
 };
 
-export const storeVerifiedGlyphs = (slots: ScreenshotTile[]): void => {
+export const storeVerifiedGlyphs = (slots: ScreenshotTile[], storageKey = CACHE_KEY): void => {
   try {
     if (typeof window === 'undefined') return;
-    const previous = loadVerifiedGlyphs();
+    const previous = loadVerifiedGlyphs(storageKey);
     for (const slot of slots) {
       if (!slot.key || !TILE_OPTIONS.some(t => t.key === slot.key) || !validGlyph(slot.glyph)) continue;
       const samples = previous[slot.key] ?? [];
       if (!samples.includes(slot.glyph)) previous[slot.key] = [...samples, slot.glyph].slice(-4);
     }
-    window.localStorage.setItem(CACHE_KEY, JSON.stringify(previous));
+    window.localStorage.setItem(storageKey, JSON.stringify(previous));
   } catch {
     // Local storage may be disabled or full: the screenshot importer must remain usable.
   }
@@ -86,11 +86,15 @@ export const glyphDistance = (a: string, b: string): number => {
   return total / 192;
 };
 
-export const classifyGlyph = (glyph: string, verified: Record<string, string[]> = {}): { key: string | null; distance: number | null } => {
-  const keys = new Set([...Object.keys(REFERENCE_GLYPHS), ...Object.keys(verified)]);
+export const classifyGlyph = (
+  glyph: string,
+  verified: Record<string, string[]> = {},
+  references: Record<string, string[]> = REFERENCE_GLYPHS,
+): { key: string | null; distance: number | null } => {
+  const keys = new Set([...Object.keys(references), ...Object.keys(verified)]);
   const matches = [...keys].map(key => ({
     key,
-    distance: Math.min(...[...(REFERENCE_GLYPHS[key] ?? []), ...(verified[key] ?? [])]
+    distance: Math.min(...[...(references[key] ?? []), ...(verified[key] ?? [])]
       .filter(validGlyph).map(e => glyphDistance(glyph, e))),
   }))
     .sort((a, b) => a.distance - b.distance);

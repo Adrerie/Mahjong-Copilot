@@ -36,6 +36,7 @@ import {
 import { validateGameState } from '../utils/inputValidation';
 import { recognizeSichuanPatterns } from '../utils/sichuanAnalyzer';
 import { classifyGlyph, HAND_CENTERS, isScreenshotRatio, REFERENCE_GLYPHS, TILE_OPTIONS } from '../utils/mcrScreenshot';
+import { findInteriorHandGap, scanHandSlots } from '../utils/gameHandScan';
 import { compareHandSnapshots } from '../utils/gameSnapshot';
 import {
   decodeEntryState,
@@ -1407,6 +1408,57 @@ test('模型识牌：只取最下面一排手牌，牌河与重复框不入牌',
   assert.deepEqual(keys.slice(9), ['p1', 'p2', 'p3', 'p4']);
   assert.ok(!keys.includes('s5'), '牌河不得混入手牌');
 });
+
+test('悬浮识牌：14 个牌位有一张未知，或 13 张之间有空位，先确认再分析', () => {
+  const keys = ['m5','m5','s2','s5','s5','s9','p2','p3','p3','p5','p9','z2','z4'];
+  const slots = keys.map((key, index) => ({ key, index, suggested: key, glyph: '', preview: '', distance: 0 }));
+  const verified = tilesFromScreenshot(slots);
+  const unknownSlots = [...slots, { ...slots[0], index: 13, key: null }];
+  const analyze = (gap?: Parameters<typeof buildOverlayOutcome>[6]) =>
+    buildOverlayOutcome(null, GameMode.MCR, verified, 'zh', 'game', slots, gap);
+  assert.equal(buildOverlayOutcome(null, GameMode.MCR, verified, 'zh', 'game', unknownSlots).applied, false);
+  assert.equal(analyze({ index: 11 }).result, undefined);
+  assert.equal(analyze({ index: 11, face: null }).state?.hand.length, 13);
+  const filled = analyze({ index: 11, face: 'z1' });
+  assert.equal(filled.state?.hand.length, 14);
+  assert.equal(filled.state?.hand[11].suit, Suit.Zihai);
+  assert.ok(filled.result?.bestDiscard);
+});
+
+test('牌桌扫描：暖色投屏、抬高牌与实际空位', () => {
+  const width = 400, height = 250;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const put = (x: number, y: number, rgb: number[]) => {
+    const i = (y * width + x) * 4;
+    data[i] = rgb[0]; data[i + 1] = rgb[1]; data[i + 2] = rgb[2]; data[i + 3] = 255;
+  };
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) put(x, y, [60, 120, 50]);
+  const IVORY = [246, 220, 169], SEAM = [40, 40, 40];
+  const tile = (left: number, top: number, w: number, h: number) => {
+    for (let x = left; x < left + w; x++) for (let y = top; y < top + h; y++) put(x, y, IVORY);
+    for (let y = top; y < top + h; y++) put(left, y, SEAM);
+  };
+  // 13 touching tiles, one of them slid up like a held tile, plus a separated draw.
+  for (let i = 0; i < 13; i++) tile(10 + i * 26, i === 10 ? 180 : 200, 26, 50);
+  tile(360, 200, 26, 50);
+
+  const slots = scanHandSlots(data, width, height);
+  assert.equal(slots.length, 14);
+  assert.ok(slots.every(s => s.width > 20 && s.width < 30), 'tile width must come from the row itself');
+  assert.equal(slots[13].center > 355, true, 'the draw is the last slot');
+  assert.equal(slots[10].top < slots[9].top, true, 'a raised tile gets its own face top');
+  assert.equal(slots[9].top, slots[11].top, 'neighbours keep the shared row top');
+  assert.equal(findInteriorHandGap(slots), null);
+  assert.equal(findInteriorHandGap(slots.slice(0, 13)), null, 'a complete 13-tile row needs no confirmation');
+  for (let y = 180; y < 230; y++) for (let x = 270; x < 296; x++) put(x, y, [60, 120, 50]);
+  const missing = scanHandSlots(data, width, height);
+  assert.equal(missing.length, 13);
+  assert.equal(findInteriorHandGap(missing), 10);
+  // An empty table must refuse loudly rather than invent slots.
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) put(x, y, [60, 120, 50]);
+  assert.throws(() => scanHandSlots(data, width, height), /没在画面底部找到手牌行/);
+});
+
 
 console.log(`\n${passed} 项守卫通过，${failed} 项失败。`);
 if (failed > 0) process.exitCode = 1;

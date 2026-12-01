@@ -4,7 +4,8 @@ import {
   onOverlayFrame, onOverlayState, readOverlayStatus, requestOverlayPermission,
   startOverlay, stopOverlay, type OverlayStatus,
 } from '../utils/gameOverlay';
-import { handleOverlayFrame, type OverlayFrameOutcome } from '../utils/overlayController';
+import { confirmOverlaySlots, handleOverlayFrame, type OverlayFrameOutcome } from '../utils/overlayController';
+import { TILE_OPTIONS, type ScreenshotTile } from '../utils/mcrScreenshot';
 
 interface Props {
   mode: GameMode;
@@ -19,6 +20,25 @@ const AssistOverlaySettings = ({ mode, lang, onAdopt }: Props) => {
   const [note, setNote] = useState('');
   const [outcome, setOutcome] = useState<OverlayFrameOutcome | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Editable copy of the last scan: the user fixes faces here, never in the recognized hand. */
+  const [draft, setDraft] = useState<ScreenshotTile[]>([]);
+  const [editing, setEditing] = useState(false);
+  const [gapChoice, setGapChoice] = useState('');
+  const unknown = draft.filter(slot => !slot.key).length;
+
+  useEffect(() => {
+    setDraft(outcome?.slots ?? []);
+    setGapChoice(outcome?.gap?.face === null ? 'empty' : outcome?.gap?.face ?? '');
+    setEditing(false);
+  }, [outcome]);
+
+  const confirmSlots = async () => {
+    if (unknown || (outcome?.gap && !gapChoice)) return;
+    const gap = outcome?.gap && { index: outcome.gap.index, face: gapChoice === 'empty' ? null : gapChoice };
+    const next = await confirmOverlaySlots(draft, { mode, lang }, gap);
+    setOutcome(next);
+    setNote(next.note);
+  };
 
   const refresh = useCallback(async () => {
     setStatus(await readOverlayStatus());
@@ -26,6 +46,7 @@ const AssistOverlaySettings = ({ mode, lang, onAdopt }: Props) => {
 
   useEffect(() => {
     void refresh();
+    let disposed = false;
     let frameHandle: { remove: () => Promise<void> } | null = null;
     let stateHandle: { remove: () => Promise<void> } | null = null;
     void onOverlayFrame(frame => {
@@ -40,7 +61,7 @@ const AssistOverlaySettings = ({ mode, lang, onAdopt }: Props) => {
           setNote(result.note);
         },
       });
-    }).then(handle => { frameHandle = handle; });
+    }).then(handle => { if (disposed) void handle?.remove(); else frameHandle = handle; });
     // The service also reports per-tap trouble while it stays running; "运行中" would hide it.
     const stateNote = (running: boolean, reason: string): string => {
       if (!running) return zh ? `悬浮识别已停止（${reason}）` : `Overlay stopped (${reason})`;
@@ -57,8 +78,9 @@ const AssistOverlaySettings = ({ mode, lang, onAdopt }: Props) => {
     void onOverlayState(state => {
       setNote(stateNote(state.running, state.reason));
       void refresh();
-    }).then(handle => { stateHandle = handle; });
+    }).then(handle => { if (disposed) void handle?.remove(); else stateHandle = handle; });
     return () => {
+      disposed = true;
       void frameHandle?.remove();
       void stateHandle?.remove();
     };
@@ -114,7 +136,7 @@ const AssistOverlaySettings = ({ mode, lang, onAdopt }: Props) => {
         <button className="mc-btn" disabled={busy || !status?.running} onClick={() => void run(stopOverlay)}>
           {zh ? '停止' : 'Stop'}
         </button>
-        {outcome?.state && onAdopt && (
+        {outcome?.state && onAdopt && !editing && (
           <button className="mc-btn" onClick={() => onAdopt(outcome)}>
             {zh ? '采用这一帧的手牌' : 'Adopt this hand'}
           </button>
@@ -122,6 +144,54 @@ const AssistOverlaySettings = ({ mode, lang, onAdopt }: Props) => {
       </div>
 
       {note && <p className="text-xs">{note}</p>}
+
+      {draft.length > 0 && outcome?.applied && !editing && (
+        <button className="mc-btn self-start" onClick={() => setEditing(true)}>
+          {zh ? '查看或修正识别牌面' : 'Review tile faces'}
+        </button>
+      )}
+      {draft.length > 0 && (editing || !outcome?.applied) && (
+        <div className="flex flex-col gap-2 border-t pt-2">
+          <p className="text-xs opacity-80">
+            {zh
+              ? `可见 ${draft.length} 张，${unknown} 张待确认。可在下方修正牌面。`
+              : `${draft.length} visible tiles, ${unknown} need confirmation. Review the faces below.`}
+          </p>
+          {outcome?.gap && <label className="text-xs">
+            {zh ? `第 ${outcome.gap.index} 张后有空位，请确认` : `Check the gap after tile ${outcome.gap.index}`}
+            <select className="ml-2 rounded border p-1" value={gapChoice} onChange={e => setGapChoice(e.target.value)}>
+              <option value="">{zh ? '请选择' : 'Choose'}</option>
+              <option value="empty">{zh ? '此处无牌' : 'There is no tile here'}</option>
+              {TILE_OPTIONS.map(opt => <option key={opt.key} value={opt.key}>{opt.name}</option>)}
+            </select>
+          </label>}
+          <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+            {draft.map(slot => (
+              <div key={slot.index} className="min-w-0 rounded border border-gray-200 p-1 text-center">
+                <div className="text-[10px] font-bold text-gray-500">
+                  {slot.index === draft.length - 1 && draft.length === 14
+                    ? (zh ? '摸入' : 'Draw') : `#${slot.index + 1}`}
+                </div>
+                <img src={slot.preview} alt={`slot ${slot.index + 1}`}
+                  className="h-16 w-full rounded bg-green-900 object-contain" />
+                <select aria-label={`${zh ? '修正第' : 'Correct slot'} ${slot.index + 1}`}
+                  value={slot.key ?? ''}
+                  onChange={event => {
+                    const key = event.target.value;
+                    setDraft(previous => previous.map(s => s.index === slot.index ? { ...s, key } : s));
+                  }}
+                  className={`mt-1 w-full rounded border px-0.5 py-1 text-xs ${slot.key ? 'border-gray-200 bg-white' : 'border-amber-500 bg-amber-50'}`}>
+                  <option value="">{zh ? '待确认' : 'Unknown'}</option>
+                  {TILE_OPTIONS.map(opt => <option key={opt.key} value={opt.key}>{opt.name}</option>)}
+                </select>
+              </div>
+            ))}
+          </div>
+          <button className="mc-btn self-start" disabled={unknown > 0 || (Boolean(outcome?.gap) && !gapChoice)} onClick={() => void confirmSlots()}>
+            {zh ? '确认牌面并分析' : 'Confirm tiles and analyze'}
+          </button>
+        </div>
+      )}
 
       {outcome?.view && (
         <div className="flex flex-col gap-1 border-t pt-2 text-xs">
