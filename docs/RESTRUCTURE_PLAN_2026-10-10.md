@@ -689,7 +689,7 @@ TB710FU 是 Snapdragon 8 Gen 3 平板，公开规格有 8GB/12GB 版本。先通
 开发机先试 Xiaomi-Lens-0（首次会下载约 4.1GB，CPU 推理内存需求很高）：
 
 ```powershell
-uvx xiaomi-lens-mnn --image "D:\mahjong\sample.png" --precision int4 --describe "Locate the player's hand tiles, discard rivers and exposed melds. Return boxes and masks."
+uvx xiaomi-lens-mnn --image "D:\mahjong\sample.png" --precision int4 --describe "the single row of the player's upright hand tiles along the bottom edge, including the raised tile and the separated drawn tile at right, as one group"
 ```
 
 Android 侧读取目标设备基本信息：
@@ -701,6 +701,49 @@ adb shell cat /proc/meminfo
 ```
 
 Gemma 4 E4B 的 Android 示例和模型入口见 [LiteRT-LM 官方文档](https://developers.google.com/edge/litert-lm/models/gemma-4)。不要将模型权重放进 `android/app/src/main/assets` 或基础 APK。
+
+## 2026-12-01 实测
+
+- **目标平板**为本轮通过 USB ADB 连接的 Lenovo TB710FU，Android 16，SoC 报告为 `SM8650Q`。`/proc/meminfo` 报告总内存 7.40 GiB，实验准备时可用约 1.92 GiB。
+- **共用游戏截图**为本地 `real_frame.jpg`（1600×1000）。底部有 14 张手牌，东风被抬高并遮住右下牌河的一部分，最右侧分开的是三筒。左上、中央及右下可见弃牌，画面中没有可以确认的副露。手牌整体约占原图归一化 `xyxy = [0.054, 0.788, 0.945, 1.000]`。
+- **开发机实拍样本**为 `mmexport1791804756647.jpg`（1279×1706）。前景两排各 8 张，下排两端被画面裁切。上方散牌有重叠，无法从照片确认各组归属。
+
+### Xiaomi-Lens-0 · 开发机
+
+Windows 11、Ryzen 7 6800U、系统可见内存 13.69 GiB。INT4 权重包占 4.12 GB，使用 Python 3.11、`xiaomi-lens-mnn 0.1.3` 和 `MNN 3.6.2`，仅在本机读取图片。默认配置处理游戏截图时，视觉编码用时 11.14 秒，加载解码器期间 Windows 报告虚拟内存不足并记录该进程已提交 16.37 GiB。该次没有产出识别结果。
+
+后续仅在 `lens_llm_decode.mnn` 的 `MNNStateful` 会话配置中增加 `"memory": 2`（`Memory_Low`），保留 CPU、8 线程和 `precision="high"`，对本地 INT4 权重使用 `--no-think --max-new 160`。下表耗时取程序报告的单图 `timings.total_s`，内存为 Windows 峰值进程提交量。
+
+| 输入与问题 | 单图耗时 | 峰值提交量 | 直接输出与目测 |
+| --- | ---: | ---: | --- |
+| 游戏全帧，询问手牌、牌河、副露和抬高/摸入的牌 | 194.13 秒 | 4.09 GiB | 5 个完整框和 5 个掩码都落在中央牌河的单张弃牌上。第 6 个框在输出上限处截断。没有给出手牌区域、区域标签或两张特殊位置牌的牌名。 |
+| 同一全帧，只要求把底部本人整排手牌作为一个区域 | 131.02 秒 | 4.03 GiB | 1 个框、1 个掩码，归一化框为 `[0.014, 0.802, 0.944, 1.000]`。框左边偏宽，上缘略低。掩码覆盖整排和分开的摸入牌，抬高牌与摸入牌均有局部漏分。本次提示只问区域。 |
+| 实拍，要求分出前景两排并读牌 | 113.93 秒 | 4.06 GiB | 两个掩码分开了上下两排，上排粘到少量后方散牌，下排延伸到画面两侧。直接输出的框和牌名均为 0 个。 |
+
+### Gemma 4 E4B · TB710FU 真机
+
+通过 ADB 在平板运行 LiteRT-LM 的 Android arm64 原生示例 `litert_lm_advanced_main`，从设备文件读取原图或手牌裁剪。[E4B 模型文件](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm) 为 3,659,530,240 字节。每次启动独立进程。总耗时包括模型初始化到进程退出；图像阶段从日志中的图像预处理开始计至完整回答。峰值 RSS 取设备端 `toybox time -v`，GPU 行仅含进程驻留内存，显存未测。
+
+复测时使用 [Google Android arm64 示例程序](https://storage.googleapis.com/litert/binaries/latest/android_arm64/litert_lm/litert_lm_advanced_main)（本次对象更新于 2026-10-29）及同目录的 `libwebgpu_dawn.so`、`libGemmaModelConstraintProvider.so`。在设备端实验目录执行以下 CPU 命令。`prompt.txt` 以 `[image:/data/local/tmp/mahjong-vlm-20261201/real_frame.jpg]` 开头，接询问手牌框、可见牌面、抬高牌、摸入牌、牌河和副露的提示。两次 GPU 实验把两个后端均设为 `gpu`，使用默认采样，裁剪和全图区域请求的输出上限分别为 64 和 136。
+
+```sh
+LD_LIBRARY_PATH=. ./litert_lm_advanced_main --model_path=gemma-4-E4B-it.litertlm \
+  --backend=cpu --vision_backend=cpu --num_cpu_threads=4 --max_num_tokens=1024 \
+  --max_output_tokens=192 --sampler_top_k=1 --report_peak_memory_footprint=true \
+  --input_prompt_file=prompt.txt
+```
+
+| 后端与输入 | 总耗时 / 图像阶段 | 峰值 RSS | 与画面对照 |
+| --- | ---: | ---: | --- |
+| CPU，游戏全帧，询问区域及牌面 | 29.61 / 21.51 秒 | 2.72 GiB | 指出手牌在底部中央。报出两个 5 后持续重复 8 直到输出上限，没有给出手牌框或可用的牌面序列。 |
+| GPU，1470×230 手牌裁剪，仅问抬高和分开的两张 | 66.95 / 10.11 秒 | 415.4 MiB | 抬高的东风答对，右侧的三筒误报为南风。 |
+| GPU，同一全帧，仅问区域 | 29.63 / 10.06 秒 | 648.2 MiB | 手牌框为 `[0.010, 0.840, 0.990, 0.990]`，覆盖底排主体，却漏掉抬高的东风上缘。牌河框只覆盖左上部分，将中央弃牌误报为副露。 |
+
+三次推理期间，《国标十三张》停在前台主菜单，原游戏进程持续存活。CPU 推理前和推理中的各约 2 秒内，游戏图层分别呈现约 61.0 和 61.6 帧/秒。实际打牌时的交互、悬浮窗响应及长时间发热均未测。
+
+实验结束后清理了平板专用临时目录中的模型副本、运行时、样本和生成缓存，合计约 5.77 GiB。开发机保留模型和原始日志以供离线复测。
+
+**本轮选择继续使用 YOLO、模板、手动纠错和现有规则引擎。** Xiaomi 在单独询问整排手牌时能辅助定位，但开发机上该请求耗时 131 秒。Gemma 能在这台平板读取真实图片，聚焦任务仍漏掉抬高区域、误报副露和摸入牌，尚不足以在该画面可靠辅助纠错。此次没有选定产品用的 4B 运行时，也没有增加 Android 桥接或向基础 APK 添加权重。Xiaomi 仅保留为开发机区域定位研究候选。
 
 # 11. 规则继续补，但不重构引擎
 
