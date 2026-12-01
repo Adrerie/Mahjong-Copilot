@@ -15,6 +15,7 @@ import TileUI from './TileUI';
 import AnalysisResultModal from './AnalysisResultModal';
 import McrScreenshotImport from './McrScreenshotImport';
 import RealTableImport from './RealTableImport';
+import AssistOverlaySettings from './AssistOverlaySettings';
 import { validateGameState } from '../utils/inputValidation';
 
 interface Props {
@@ -365,6 +366,16 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
           <McrScreenshotImport mode={mode} lang={lang} currentHand={hand} canContinue={melds.length === 0 && [13, 14].includes(hand.length)} onApply={handleScreenshotHand} />
         )}
         <RealTableImport lang={lang} onApply={handleRealTable} />
+
+        <AssistOverlaySettings
+          mode={mode}
+          lang={lang}
+          onAdopt={outcome => {
+            if (!outcome.state) return;
+            commit(outcome.state);
+            setAnalysis(analyzeGame(outcome.state, lang));
+          }}
+        />
 
         {/* === SICHUAN WIN CONTEXT === */}
         {mode === GameMode.Sichuan && (

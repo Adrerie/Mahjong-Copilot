@@ -7,6 +7,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(RealTableDetectorPlugin.class);
+        registerPlugin(GameOverlayPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

@@ -15,6 +15,9 @@
  */
 import assert from 'node:assert/strict';
 import { GameMode, GameState, KongKind, MCRContext, Meld, Suit, Tile, WinSource } from '../types';
+import { formatOverlayAnalysis } from '../utils/overlayFormatter';
+import { buildOverlayOutcome, overlayTextForOutcome, tilesFromScreenshot } from '../utils/overlayController';
+import { handKeysFromDetections } from '../utils/realTableDetector';
 import { createTile, INITIAL_WALL_MCR, INITIAL_WALL_SICHUAN, TEXT } from '../constants';
 import {
   analyzeGame,
@@ -1335,6 +1338,74 @@ test('空局面：牌墙按玩法取初始值，且与存储解码的空局面�
   assert.equal(emptyEntryState(GameMode.Sichuan).wallCount, INITIAL_WALL_SICHUAN);
   assert.equal(emptyEntryState(GameMode.Sichuan).voidSuit, null);
   assert.equal(decodeEntryState(null, GameMode.Sichuan), null);
+});
+
+test('悬浮卡：13张只报进张不报弃牌，14张才给建议，且不编造概率', () => {
+  const hand13 = [...tiles('123456789', Suit.Man), ...tiles('1234', Suit.Pin)];
+  const view13 = formatOverlayAnalysis(analyzeGame(state(hand13), 'zh'), GameMode.MCR, 'zh');
+  assert.ok(!/建议：打/.test(view13.headline + view13.summary), '13 张不得出现弃牌建议');
+  assert.ok(!/%/.test(JSON.stringify(view13)), '未计算过的百分比不得出现');
+  assert.ok(view13.headline.length > 0);
+
+  const view14 = formatOverlayAnalysis(
+    analyzeGame(state([...hand13, createTile(Suit.Pin, 5)]), 'zh'), GameMode.MCR, 'zh');
+  assert.ok(/建议：打/.test(view14.headline), '14 张应给出具体弃牌');
+  assert.ok(view14.detailLines.some(line => line.startsWith('原因：')), '展开态应带推荐原因');
+});
+
+test('悬浮卡：结构成牌不等于可以和牌，四川不套国标术语', () => {
+  const winningShape = [...tiles('123456789', Suit.Man), ...tiles('234', Suit.Pin), createTile(Suit.Pin, 5)];
+  const mcr = analyzeGame(state(winningShape), 'zh');
+  const view = formatOverlayAnalysis(mcr, GameMode.MCR, 'zh');
+  if (mcr.isWinning !== true) {
+    assert.ok(!/可以和牌/.test(view.headline), '未确认 8 番时不得写可以和牌');
+    assert.ok(/结构成牌|听牌|向听/.test(view.headline), '应给出结构层面的描述');
+  }
+  const sc13 = formatOverlayAnalysis(
+    analyzeGame(sichuan([...tiles('123456789', Suit.Man), ...tiles('123', Suit.Pin)], Suit.Sou), 'zh'),
+    GameMode.Sichuan, 'zh');
+  assert.ok(!/国标/.test(JSON.stringify(sc13)), '四川不得出现国标术语');
+});
+
+test('悬浮取帧：未识别出的槽位不得变成牌', () => {
+  const slots = [
+    { index: 0, key: 'm3' } as Parameters<typeof tilesFromScreenshot>[0][number],
+    { index: 1, key: null } as Parameters<typeof tilesFromScreenshot>[0][number],
+    { index: 2, key: 'z5' } as Parameters<typeof tilesFromScreenshot>[0][number],
+    { index: 3, key: 'xx' } as Parameters<typeof tilesFromScreenshot>[0][number],
+  ];
+  const hand = tilesFromScreenshot(slots);
+  assert.equal(hand.length, 2);
+  assert.equal(hand[0].value, 3);
+  assert.equal(hand[1].suit, Suit.Zihai);
+});
+
+test('悬浮窗：识别失败也要回显，不能只剩一颗空白的球', () => {
+  // 手牌不足 13 张：没有分析结果，但折叠态必须写字，否则用户在游戏里以为按钮坏了。
+  const short = buildOverlayOutcome(null, GameMode.MCR, tilesFromScreenshot(
+    [{ index: 0, key: 'm1' }, { index: 1, key: 'm2' }] as Parameters<typeof tilesFromScreenshot>[0]), 'zh', 'model');
+  assert.equal(short.applied, false);
+  assert.equal(short.panel, undefined);
+  const shown = overlayTextForOutcome(short);
+  assert.match(shown.collapsed, /只得出 2 张/);
+  assert.ok(shown.collapsed.length > 0);
+  // 校验不通过同理：note 有内容就要上屏。
+  assert.equal(overlayTextForOutcome({ note: '模型 30 框 · 未通过校验', applied: false, handSize: 0 }).expanded,
+    '模型 30 框 · 未通过校验');
+});
+
+test('模型识牌：只取最下面一排手牌，牌河与重复框不入牌', () => {
+  const box = (label: string, x1: number, y1: number, x2: number, y2: number, confidence = 0.9) =>
+    ({ label, confidence, x1, y1, x2, y2 });
+  const handRow = ['1m', '2m', '3m', '4m', '5m', '6m', '7m', '8m', '9m', '1p', '2p', '3p', '4p']
+    .map((label, i) => box(label, 100 + i * 90, 900, 180 + i * 90, 1010));
+  const riverRow = [box('5s', 300, 500, 380, 610), box('6s', 400, 500, 480, 610)];
+  const duplicate = box('1m', 104, 904, 184, 1014, 0.4);
+  const keys = handKeysFromDetections([...handRow, ...riverRow, duplicate]);
+  assert.equal(keys.length, 13, '只有最下面一排手牌进入结果');
+  assert.deepEqual(keys.slice(0, 9), ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']);
+  assert.deepEqual(keys.slice(9), ['p1', 'p2', 'p3', 'p4']);
+  assert.ok(!keys.includes('s5'), '牌河不得混入手牌');
 });
 
 console.log(`\n${passed} 项守卫通过，${failed} 项失败。`);

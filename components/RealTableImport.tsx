@@ -1,22 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
 import { createTile } from '../constants';
 import { Language, Tile } from '../types';
 import { TILE_OPTIONS } from '../utils/mcrScreenshot';
+import { keyFromModelLabel, readDetectorStatus, tableDetector, type RawDetection } from '../utils/realTableDetector';
 
 interface RawBox { label: string; confidence: number; x1: number; y1: number; x2: number; y2: number }
 type Region = 'unassigned' | 'hand' | 'river' | 'ignore';
 interface ReviewedBox extends RawBox { region: Region; key: string | null; id: number }
-interface DetectorBridge {
-  status(): Promise<{ available: boolean; reason?: string; classes?: number }>;
-  detect(input: { image: string }): Promise<{ detections: RawBox[]; elapsedMs: number }>;
-}
-const detector = registerPlugin<DetectorBridge>('RealTableDetector');
 const optionFor = (key: string | null) => TILE_OPTIONS.find(t => t.key === key);
 const modelLabelToKey = (label: string): string | null => {
-  const match = /^([1-9])([mpsz])$/.exec(label);
-  const key = match ? `${match[2]}${match[1]}` : label;
-  return optionFor(key)?.key ?? null;
+  const key = keyFromModelLabel(label);
+  return key ? optionFor(key)?.key ?? null : null;
 };
 const nextRegion = (region: Region): Region =>
   region === 'unassigned' ? 'hand' : region === 'hand' ? 'river' :
@@ -57,7 +52,7 @@ const RealTableImport: React.FC<Props> = ({ lang, onApply }) => {
       setStatus('Available in Android APK with a locally packaged ONNX model');
       return;
     }
-    void detector.status().then(result => {
+    void readDetectorStatus().then(result => {
       setAvailability(result.available ? 'ready' : 'unavailable');
       setStatus(result.available ? `ONNX · ${result.classes} classes` : (result.reason ?? 'Model missing'));
     }).catch(e => {
@@ -95,7 +90,7 @@ const RealTableImport: React.FC<Props> = ({ lang, onApply }) => {
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       bitmap.close();
       const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-      const result = await detector.detect({ image: dataUrl });
+      const result = await tableDetector.detect({ image: dataUrl });
       setPhoto(dataUrl);
       setDuration(result.elapsedMs);
       setBoxes(result.detections.map((b, id) => ({
