@@ -689,7 +689,7 @@ TB710FU 是 Snapdragon 8 Gen 3 平板，公开规格有 8GB/12GB 版本。先通
 开发机先试 Xiaomi-Lens-0（首次会下载约 4.1GB，CPU 推理内存需求很高）：
 
 ```powershell
-uvx xiaomi-lens-mnn --image "D:\\mahjong\\sample.png" --precision int4 --describe "Locate the player's hand tiles, discard rivers and exposed melds. Return boxes and masks."
+uvx xiaomi-lens-mnn --image "D:\mahjong\sample.png" --precision int4 --describe "Locate the player's hand tiles, discard rivers and exposed melds. Return boxes and masks."
 ```
 
 Android 侧读取目标设备基本信息：
@@ -701,6 +701,7 @@ adb shell cat /proc/meminfo
 ```
 
 Gemma 4 E4B 的 Android 示例和模型入口见 [LiteRT-LM 官方文档](https://developers.google.com/edge/litert-lm/models/gemma-4)。不要将模型权重放进 `android/app/src/main/assets` 或基础 APK。
+
 # 11. 规则继续补，但不重构引擎
 
 实际使用发现明显错误就直接修。
