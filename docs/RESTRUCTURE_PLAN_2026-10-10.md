@@ -656,16 +656,12 @@ Android MediaProjection
 
 # 10.1 端侧 4B 视觉语言模型实验（已完成，暂不集成）
 
-本节记录已完成的 Xiaomi-Lens-0 与 Gemma 4 E4B 实测，不要求 Codex 重复运行相同模型。实测显示其麻将牌定位/分类不可靠，且延迟和游戏帧率影响较大；当前不把 4B VLM 集成到 APK。原始数据保留在下方，作为后续技术取舍依据。
+本节记录已完成的 Xiaomi-Lens-0 与 Gemma 4 E4B 实测，不要求 Codex 重复运行相同模型。实测显示它们在麻将牌定位/分类上不够可靠，延迟较高，并对游戏流畅度有影响；当前不把4B VLM集成到 APK。
 
-## 目标与边界
-
-- 让模型理解游戏画面、定位本人手牌/牌河/副露/回合区域，并辅助解释模糊视觉信息。
-- YOLO ONNX 继续负责快速检测；4B VLM 只在用户点击、布局变化或识别不确定时调用，不做每帧推理。
-- VLM 只返回视觉候选和简单描述。牌数、牌面合法性、国标8番、四川定缺、弃牌推荐仍走现有代码。
-- 4B 权重不打进基础 APK。模型按需下载到应用私有目录，下载后离线使用；没有模型时原有功能照常运行。
-- 不训练、微调、蒸馏，不引入 RAG，不同时接入多个运行时。
-
+- Xiaomi-Lens-0 MNN INT4：开发机约114–194秒/张，峰值提交量约4GiB，区域定位和牌名输出不可靠，不移植到平板。
+- Gemma 4 E4B LiteRT-LM：TB710FU约29–67秒/次，存在错牌、漏牌、区域误判，游戏呈现帧率从约61.1降至45.7 FPS，不集成。
+- Qwen3.5-4B、SmolVLM2 尚未在本项目麻将样本上实测，不因候选列表自动安排部署。
+- 不新增4B原生桥接、不把VLM权重放入APK。完整实验数据保留在本节后半部分。
 ## 候选结论
 
 - **Xiaomi-Lens-0 + MNN INT4**：开发机测试约114–194秒/张，峰值提交量约4GiB，区域定位和牌名输出均不可靠；不移植到平板。
@@ -674,7 +670,7 @@ Android MediaProjection
 
 结论：暂停通用4B VLM路线，优先解决视觉域适配和单牌识别。
 
-TB710FU 是 Snapdragon 8 Gen 3 平板，公开规格有 8GB/12GB 版本。先通过 ADB 看实际内存，不按型号猜测。
+TB710FU 本次实测总内存为 7.40 GiB，实验开始前可用约 1.92 GiB。
 
 ## 后续处理
 
@@ -682,24 +678,6 @@ TB710FU 是 Snapdragon 8 Gen 3 平板，公开规格有 8GB/12GB 版本。先通
 - 保留 YOLO、游戏 UI 字形模板和人工纠错。
 - 若未来出现明显不同的端侧架构或模型，再用真实麻将样本验证，不默认进入 APK。
 - 视觉模型只提供候选观察；现有规则引擎仍负责牌数、番数和合法动作。
-
-## 本地实验命令
-
-开发机先试 Xiaomi-Lens-0（首次会下载约 4.1GB，CPU 推理内存需求很高）：
-
-```powershell
-uvx xiaomi-lens-mnn --image "D:\mahjong\sample.png" --precision int4 --describe "the single row of the player's upright hand tiles along the bottom edge, including the raised tile and the separated drawn tile at right, as one group"
-```
-
-Android 侧读取目标设备基本信息：
-
-```powershell
-adb devices
-adb shell getprop ro.soc.model
-adb shell cat /proc/meminfo
-```
-
-Gemma 4 E4B 的 Android 示例和模型入口见 [LiteRT-LM 官方文档](https://developers.google.com/edge/litert-lm/models/gemma-4)。不要将模型权重放进 `android/app/src/main/assets` 或基础 APK。
 
 ## 2026-12-01 实测
 
