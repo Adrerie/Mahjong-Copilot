@@ -131,8 +131,8 @@ export interface GameHandScan {
   gapIndex: number | null;
 }
 
-export const recognizeGameHand = async (file: File): Promise<GameHandScan> => {
-  const bitmap = await createImageBitmap(file);
+export const recognizeGameHand = async (file: File | ImageBitmap): Promise<GameHandScan> => {
+  const bitmap = file instanceof File ? await createImageBitmap(file) : file;
   try {
     const canvas = document.createElement('canvas');
     canvas.width = SCAN_WIDTH;
@@ -157,6 +157,6 @@ export const recognizeGameHand = async (file: File): Promise<GameHandScan> => {
     });
     return { slots, gapIndex: findInteriorHandGap(geometry) };
   } finally {
-    bitmap.close();
+    if (bitmap !== file) bitmap.close();
   }
 };

@@ -73,7 +73,10 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
   const hasVoid = mode === GameMode.Sichuan && (all.some(t => t.suit === voidSuit) || new Set(all.map(t => t.suit)).size > 2);
   const structuralWin = checkWinning(countsToArray(countTiles(hand)), melds.length, mode);
   const isWinning = structuralWin && !hasVoid;
-  const shanten = isWinning ? -1 : Math.max(0, calculateShanten(hand, melds, mode));
+  const voidInHand = mode === GameMode.Sichuan && !!voidSuit && hand.some(t => t.suit === voidSuit);
+  const focus = voidInHand ? hand.filter(t => t.suit !== voidSuit) : hand;
+  // Use the same playable tiles for the headline and each proposed improvement.
+  const shanten = isWinning ? -1 : Math.max(0, calculateShanten(focus, melds, mode));
   const describeWaits = (tiles: Tile[]) => tiles.map(tile => ({
     tile, remaining: Math.max(0, 4 - (used.get(getTileKey(tile.suit, tile.value)) ?? 0)),
     probability: zh ? '未见张数，非摸牌概率' : 'Unseen copies, not draw probability',
@@ -91,10 +94,7 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
   const effectiveTiles = hand.length + melds.length * 3;
   // 四川手上仍有定缺牌（摸牌前的常态）：进张方向按去除定缺后的可用牌形计算，
   // 只列非定缺牌；这不是可和牌路线，定缺警告仍照常提示。
-  const voidInHand = mode === GameMode.Sichuan && !!voidSuit && hand.some(t => t.suit === voidSuit);
   if (effectiveTiles === 13 && (!hasVoid || voidInHand)) {
-    const focus = voidInHand ? hand.filter(t => t.suit !== voidSuit) : hand;
-    const baseShanten = voidInHand ? calculateShanten(focus, melds, mode) : shanten;
     if (voidInHand) {
       improvingDrawsNote = zh
         ? '定缺牌仍在手：以下进张按去除定缺后的牌形计算，摸到定缺花色仍应直接打出。'
@@ -110,7 +110,7 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
         ? calculateShanten(handAfterDraw, melds, mode)
         : (checkWinning(countsToArray(countTiles(handAfterDraw)), melds.length, mode)
           ? -1 : Math.max(0, calculateShanten(handAfterDraw, melds, mode)));
-      if (nextShanten < baseShanten) improvingDraws.push({ tile: incoming, remaining, shantenAfter: nextShanten, completesHand: nextShanten < 0 });
+      if (nextShanten < shanten) improvingDraws.push({ tile: incoming, remaining, shantenAfter: nextShanten, completesHand: nextShanten < 0 });
     }
     // 听牌时的待牌（摸到即成和牌型）排最前，其次才是只改善向听的进张。
     improvingDraws.sort((a, b) => Number(b.completesHand ?? false) - Number(a.completesHand ?? false)
@@ -118,6 +118,7 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
   }
   let suggestions: FanSuggestion[] = [];
   let contextPending = false;
+  let mcrEligibility: AnalysisResult['mcrEligibility'];
   const scoreNote = mode === GameMode.Sichuan
     ? (zh
       ? `参考口径：${SICHUAN_RULE.id}（平胡0、对对胡1、清一色2、七对2、带幺九2、金钩钓2含对对胡，每根+1；已记录的杠开/杠炮/抢杠/海底事件各+1；封顶${SICHUAN_RULE.capExponent}指数番=16倍）。自摸/点炮决定付款方向，但不自动加番；杠分、多人付款仍未结算。来源 ${SICHUAN_RULE.source}。`
@@ -130,7 +131,7 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
       winSource: state.winSource,
       winEvent: state.sichuanWinEvent,
       // 海底事件只看已记录的牌墙张数，牌墙还有牌时不加事件番。
-      wallCount,
+      wallCount: wallCount ?? undefined,
     });
     suggestions = [{
       name: zh ? `成牌（${score.label}，参考计番）` : `Complete shape (${score.label}, reference score)`,
@@ -146,6 +147,7 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
       afterKong: state.afterKong,
       discards: state.discards,
     });
+    mcrEligibility = result.eligibility;
     const eligibilityText = result.eligibility === 'met'
       ? (zh ? `已达 8 番起和线（可确认 ${result.confirmedFan} 番）` : `Meets the 8-fan minimum (${result.confirmedFan} confirmed)`)
       : result.eligibility === 'unverified'
@@ -171,15 +173,15 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
       warnings.push(zh ? '和牌来源未知，不求人/门前清未计' : 'Win source unknown; fully-concealed hand fan not counted');
     }
   } else {
-    suggestions = mode === GameMode.Sichuan ? analyzeSichuan(hand, melds, voidSuit, lang) : analyzeMCR(hand, melds, lang, wallCount);
+    suggestions = mode === GameMode.Sichuan ? analyzeSichuan(hand, melds, voidSuit, lang) : analyzeMCR(hand, melds, lang, wallCount ?? undefined);
   }
   if (hasVoid) warnings.push(zh ? '尚有定缺牌或三门花色，不能和牌' : 'Void suit remains or all three suits are present; cannot win');
   const deadWait = !isWinning && hand.length + melds.length * 3 === 13 &&
     waitingTiles.length > 0 && waitingTiles.every(w => w.remaining === 0);
   if (deadWait) warnings.push(zh ? '待牌均已见完（死叫）' : 'All waiting tiles are exhausted');
-  if (wallCount <= 10) warnings.push(zh ? (wallCount ? '牌墙将尽' : '牌墙已空') : (wallCount ? 'Wall nearly empty' : 'Wall is empty'));
+  if (wallCount !== null && wallCount <= 10) warnings.push(zh ? (wallCount ? '牌墙将尽' : '牌墙已空') : (wallCount ? 'Wall nearly empty' : 'Wall is empty'));
   const status = isWinning ? 'completeShapeScoreUnverified' : deadWait ? 'deadWait' : isReady ? 'ready' : 'notReady';
-  return { mode, status, isReady, isWinning, shanten, waitingTiles, suggestions, scoreNote,
+  return { mode, status, isReady, isWinning, shanten, waitingTiles, suggestions, scoreNote, mcrEligibility,
     bestDiscard: discard && { tile: discard.tile, reason: hasVoid ? (zh ? '优先打定缺花色' : 'Discard void suit first') : discard.reason,
       ukeire: discard.ukeire, ukeireTiles: discard.ukeireTiles },
     improvingDraws: effectiveTiles === 13
@@ -233,7 +235,7 @@ export const calculateMCRTotalFan = (
   patterns: { id: string; name: string; fan: number; count: number }[];
   missingContext: MCRContextGap[];
 } => {
-  const state: GameState = { ...ctx, mode: GameMode.MCR, hand, melds, discards: ctx.discards ?? [], wallCount: 0, voidSuit: null };
+  const state: GameState = { ...ctx, mode: GameMode.MCR, hand, melds, discards: ctx.discards ?? [], wallCount: null, voidSuit: null };
   ctx = { ...ctx, winningTile: winningTileInHand(state) };
   const gapped: MCRContextGap[] = [];
   if (winSource === 'unknown') gapped.push('winSource');

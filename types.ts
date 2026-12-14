@@ -77,6 +77,8 @@ export type AnalysisStatus = 'invalid' | 'incomplete' | 'notReady' | 'ready' | '
 export interface AnalysisResult {
   status: AnalysisStatus;
   isWinning?: boolean;
+  /** 国标结构成牌后的 8 番资格，未提供时不能推定已达标。 */
+  mcrEligibility?: 'met' | 'unmet' | 'unverified';
   mode?: GameMode;
   scoreNote?: string;
   isReady: boolean; // Ting/Tenpai
@@ -111,7 +113,7 @@ export interface AnalysisResult {
 
 export interface GameState {
   mode: GameMode | null;
-  wallCount: number;
+  wallCount: number | null; // null 表示未观察到牌墙，0 表示确认已空
   voidSuit: Suit | null; // For Sichuan
   hand: Tile[];
   melds: Meld[];

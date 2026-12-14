@@ -17,6 +17,8 @@ import McrScreenshotImport from './McrScreenshotImport';
 import RealTableImport from './RealTableImport';
 import AssistOverlaySettings from './AssistOverlaySettings';
 import { validateGameState } from '../utils/inputValidation';
+import { dismissOverlayText, type OverlayText } from '../utils/gameOverlay';
+import { formatPhotoPanel } from '../utils/overlayFormatter';
 
 interface Props {
   mode: GameMode;
@@ -88,6 +90,8 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
   const [activeZone, setActiveZone] = useState<EntryZone>('hand');
   const [showKeyboard, setShowKeyboard] = useState(false);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
+  const [photoRiverCount, setPhotoRiverCount] = useState<number | null>(null);
+  const publishedPhoto = useRef<OverlayText | null>(null);
 
   const t = TEXT[lang];
   const { hand, melds, discards, wallCount, voidSuit } = entry;
@@ -114,8 +118,17 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
 
   // --- Handlers ---
 
+  const dismissPhoto = () => {
+    setPhotoRiverCount(null);
+    if (publishedPhoto.current) {
+      dismissOverlayText(publishedPhoto.current);
+      publishedPhoto.current = null;
+    }
+  };
+
   /** 唯一写入口：保留最近一次有效局面的一个快照，供一步撤销。 */
   const commit = (next: GameState) => {
+    dismissPhoto();
     setUndoEntry(entry);
     // 和牌张随暗手失效；其余上下文保持不变
     setEntry(withConsistentContext(next));
@@ -167,6 +180,7 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
 
   const handleUndo = () => {
     if (!undoEntry) return;
+    dismissPhoto();
     setEntry(undoEntry);
     setUndoEntry(null);
     setEntryError(null);
@@ -208,19 +222,20 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
     return true;
   };
 
-  const handleRealTable = (hand: Tile[], visibleRiver: Tile[]): boolean => {
+  const handleRealTable = (hand: Tile[], visibleRiver: Tile[]): string | null => {
     // A still photo supplies only selected hand and visible tiles.
-    const candidate = planImportedState(entry, mode, hand, { visibleRiver });
+    const candidate = planImportedState(entry, mode, hand, { visibleRiver, fromPhoto: true });
     const errors = validateGameState(candidate, lang);
     if (errors.length) {
       setEntryError({ zh: errors[0], en: errors[0] });
-      return false;
+      return errors[0];
     }
     commit(candidate);
     setShowKeyboard(false);
     setTextInput('');
+    setPhotoRiverCount(visibleRiver.length);
     setAnalysis(analyzeGame(candidate, lang));
-    return true;
+    return null;
   };
 
   const handleAnalyze = () => {
@@ -268,18 +283,19 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
             <div className="flex-1">
                 <p className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">{t.wallTiles}</p>
                 <div className="flex items-center gap-2">
-                    <button onClick={() => commit({ ...entry, wallCount: clampWall(mode, wallCount - 1) })} disabled={wallCount <= 0} aria-label={`${t.wallTiles} -1`} className="w-6 h-6 bg-white rounded shadow text-[#1A237E] font-bold disabled:opacity-40">-</button>
+                    <button onClick={() => commit({ ...entry, wallCount: clampWall(mode, wallCount - 1) })} disabled={wallCount === null || wallCount <= 0} aria-label={`${t.wallTiles} -1`} className="w-6 h-6 bg-white rounded shadow text-[#1A237E] font-bold disabled:opacity-40">-</button>
                     <input
                         type="number"
                         inputMode="numeric"
                         min={0}
                         max={wallLimit(mode)}
-                        value={wallCount}
+                        value={wallCount ?? ''}
+                        placeholder={lang === 'zh' ? '未知' : '?'}
                         aria-label={t.wallTiles}
-                        onChange={(e) => commit({ ...entry, wallCount: clampWall(mode, Number(e.target.value)) })}
+                        onChange={(e) => commit({ ...entry, wallCount: e.target.value === '' ? null : clampWall(mode, Number(e.target.value)) })}
                         className="w-14 text-center font-mono text-xl font-bold text-[#1A237E] bg-transparent outline-none border-b border-transparent focus:border-[#1A237E] focus:bg-white/50 rounded px-1 transition-all no-spinner"
                     />
-                    <button onClick={() => commit({ ...entry, wallCount: clampWall(mode, wallCount + 1) })} disabled={wallCount >= wallLimit(mode)} aria-label={`${t.wallTiles} +1`} className="w-6 h-6 bg-white rounded shadow text-[#1A237E] font-bold disabled:opacity-40">+</button>
+                    <button onClick={() => commit({ ...entry, wallCount: clampWall(mode, wallCount + 1) })} disabled={wallCount === null || wallCount >= wallLimit(mode)} aria-label={`${t.wallTiles} +1`} className="w-6 h-6 bg-white rounded shadow text-[#1A237E] font-bold disabled:opacity-40">+</button>
                 </div>
             </div>
             {mode === GameMode.MCR && (
@@ -693,7 +709,9 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
          </div>
       </div>
 
-      <AnalysisResultModal result={analysis} lang={lang} onClose={() => setAnalysis(null)} />
+      <AnalysisResultModal result={analysis} lang={lang} onClose={() => setAnalysis(null)}
+        photoPanel={analysis && photoRiverCount !== null ? formatPhotoPanel(analysis, mode, lang, photoRiverCount) : null}
+        onPhotoPublished={panel => { publishedPhoto.current = panel; }} />
     </div>
   );
 };

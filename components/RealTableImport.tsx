@@ -1,102 +1,79 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createTile } from '../constants';
-import { Language, Tile } from '../types';
+import type { Language, Tile } from '../types';
 import { TILE_OPTIONS } from '../utils/mcrScreenshot';
-import { keyFromModelLabel, readDetectorStatus, tableDetector, type RawDetection } from '../utils/realTableDetector';
-
-interface RawBox { label: string; confidence: number; x1: number; y1: number; x2: number; y2: number }
-type Region = 'unassigned' | 'hand' | 'river' | 'ignore';
-interface ReviewedBox extends RawBox { region: Region; key: string | null; id: number }
-const optionFor = (key: string | null) => TILE_OPTIONS.find(t => t.key === key);
-const modelLabelToKey = (label: string): string | null => {
-  const key = keyFromModelLabel(label);
-  return key ? optionFor(key)?.key ?? null : null;
-};
-const nextRegion = (region: Region): Region =>
-  region === 'unassigned' ? 'hand' : region === 'hand' ? 'river' :
-    region === 'river' ? 'ignore' : 'unassigned';
-
-const bottomHandCandidates = (boxes: ReviewedBox[], count: number): number[] =>
-  [...boxes].filter(b => b.key !== null)
-    .sort((a, b) => ((b.y1 + b.y2) - (a.y1 + a.y2)) || (a.x1 - b.x1))
-    .slice(0, count).map(b => b.id);
-
-const overlaps = (a: RawBox, b: RawBox): boolean => {
-  const w = Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1));
-  const h = Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
-  const areaA = (a.x2 - a.x1) * (a.y2 - a.y1), areaB = (b.x2 - b.x1) * (b.y2 - b.y1);
-  return areaA + areaB - w * h > 0 && w * h / (areaA + areaB - w * h) > 0.55;
-};
+import { keyFromModelLabel, readDetectorStatus, type RawDetection } from '../utils/realTableDetector';
+import { readTablePhoto, rotateFace, type Region, type ReviewedBox } from '../utils/realTablePhoto';
+import { addTableSamples, matchTableFace, readTableSets, saveTableSets, type TableSet } from '../utils/realTableReferences';
 
 interface Props {
   lang: Language;
-  onApply: (hand: Tile[], visibleRiver: Tile[]) => boolean;
+  onApply: (hand: Tile[], visibleRiver: Tile[]) => string | null;
 }
 
-/** No automatically assigned region; all candidate tiles must be reviewed before committing. */
+const regions: Region[] = ['unassigned', 'hand', 'river', 'ignore'];
+const optionFor = (key: string | null) => TILE_OPTIONS.find(t => t.key === key);
+const nameOf = (key: string | null) => optionFor(key)?.name ?? '?';
+const toTile = (key: string): Tile => {
+  const entry = optionFor(key)!;
+  return createTile(entry.suit, entry.value);
+};
+const regionColor: Record<Region, string> = {
+  hand: 'border-emerald-500 bg-emerald-400/15', river: 'border-blue-500 bg-blue-400/20',
+  ignore: 'border-gray-400 opacity-50', unassigned: 'border-amber-400',
+};
+const actionStyle = 'rounded-lg border border-blue-200 bg-white px-2 py-2 text-xs font-bold text-[#1A237E] disabled:opacity-40';
+type Scan = Awaited<ReturnType<typeof readTablePhoto>>;
+
 const RealTableImport: React.FC<Props> = ({ lang, onApply }) => {
   const zh = lang === 'zh';
-  const [availability, setAvailability] = useState<'checking' | 'ready' | 'unavailable'>('checking');
+  const regionNames = zh ? ['未分配', '手牌', '牌河', '忽略'] : ['Unassigned', 'Hand', 'River', 'Ignore'];
+  const [ready, setReady] = useState(false);
   const [status, setStatus] = useState('');
-  const [photo, setPhoto] = useState('');
-  const [boxes, setBoxes] = useState<ReviewedBox[]>([]);
+  const [scan, setScan] = useState<Scan | null>(null);
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const [missing, setMissing] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [duration, setDuration] = useState<number | null>(null);
+  const [sets, setSets] = useState(readTableSets);
+  const [setName, setSetName] = useState('');
+  const [newName, setNewName] = useState('');
+  const [addingSet, setAddingSet] = useState(false);
+  const [saved, setSaved] = useState('');
+  const editor = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    if (Capacitor.getPlatform() !== 'android') {
-      setAvailability('unavailable');
-      setStatus('Available in Android APK with a locally packaged ONNX model');
-      return;
-    }
     void readDetectorStatus().then(result => {
-      setAvailability(result.available ? 'ready' : 'unavailable');
-      setStatus(result.available ? `ONNX · ${result.classes} classes` : (result.reason ?? 'Model missing'));
-    }).catch(e => {
-      setAvailability('unavailable');
-      setStatus(String(e));
+      setReady(result.available);
+      setStatus(result.available ? '' : result.reason ?? 'Model unavailable');
     });
   }, []);
 
-  const selected = boxes.filter(b => b.region === 'hand' || b.region === 'river');
+  const boxes = scan?.boxes ?? [];
+  const active = activeId === null ? undefined : boxes[activeId];
+  const currentSet = sets.find(s => s.name === setName);
+  const match = useMemo(() => active && currentSet ? matchTableFace(active.ink, currentSet.samples) : null,
+    [active, currentSet]);
   const hand = boxes.filter(b => b.region === 'hand').sort((a, b) => a.x1 - b.x1);
   const river = boxes.filter(b => b.region === 'river');
+  const selected = [...hand, ...river];
+  const shown = showAll || !selected.length ? boxes : selected;
   const handKeys = [...hand.map(b => b.key), ...missing];
-  const counts = useMemo(() => {
-    const result = new Map<string, number>();
-    for (const key of [...selected.map(b => b.key), ...missing]) if (key) {
-      result.set(key, (result.get(key) ?? 0) + 1);
-    }
-    return [...result.values()].some(v => v > 4);
-  }, [boxes, missing]);
-  const conflicts = selected.some((a, i) => selected.slice(i + 1).some(b => overlaps(a, b)));
-  const ready = [13, 14].includes(handKeys.length) && handKeys.every(Boolean) &&
-    river.every(b => !!b.key) && missing.every(Boolean) && !counts && !conflicts;
+  const keys = [...handKeys, ...river.map(b => b.key)];
+  const unknown = keys.filter(k => !k).length;
+  const extra = keys.find(k => k && keys.filter(item => item === k).length > 4);
+  const canApply = [13, 14].includes(handKeys.length) && !unknown && !extra;
+  const samples = boxes.filter(b => b.region !== 'ignore' && b.corrected && b.ink && b.key);
 
   const read = async (file?: File) => {
-    if (!file || availability !== 'ready') return;
-    setError(''); setBoxes([]); setMissing([]); setBusy(true); setPhoto(''); setDuration(null);
+    if (!file || busy) return;
+    setBusy(true); setError('');
     try {
-      const bitmap = await createImageBitmap(file);
-      const ratio = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
-      canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Cannot create image canvas');
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      bitmap.close();
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-      const result = await tableDetector.detect({ image: dataUrl });
-      setPhoto(dataUrl);
-      setDuration(result.elapsedMs);
-      setBoxes(result.detections.map((b, id) => ({
-        ...b, id, region: 'unassigned',
-        key: modelLabelToKey(b.label),
-      })));
+      const result = await readTablePhoto(file);
+      setSaved(''); setMissing([]); setActiveId(null); setShowAll(false);
+      setScan(result);
+      editor.current?.showModal();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -105,141 +82,256 @@ const RealTableImport: React.FC<Props> = ({ lang, onApply }) => {
   };
 
   const update = (id: number, patch: Partial<ReviewedBox>) => {
-    setError('');
-    setBoxes(old => old.map(b => b.id === id ? { ...b, ...patch } : b));
+    setError(''); setSaved(''); setActiveId(id);
+    setScan(old => old && ({ ...old, boxes: old.boxes.map(b => b.id === id ? { ...b, ...patch } : b) }));
   };
-  const suggestBottomHand = (count: 13 | 14) => {
-    const ids = new Set(bottomHandCandidates(boxes, count));
-    setError('');
-    setBoxes(old => old.map(b => ({
-      ...b, region: ids.has(b.id) ? 'hand' : 'unassigned',
-    })));
+  const choose = (key: string | null) => {
+    if (active) update(active.id, { key, corrected: !!key && !!currentSet });
+  };
+  const selectSet = (name: string) => {
+    setSetName(name); setSaved(''); setError('');
+    // Changing physical sets keeps the user's edits, but never carries enrolment across sets.
+    setScan(old => old && ({ ...old, boxes: old.boxes.map(b => ({ ...b, corrected: false })) }));
+  };
+  const suggest = (row: number[]) => {
+    const ids = row.filter(i => !['river', 'ignore'].includes(boxes[i].region));
+    setError(''); setShowAll(false);
+    setActiveId(ids.find(i => !boxes[i].key) ?? ids[0] ?? null);
+    setScan({ ...scan, boxes: boxes.map(b => {
+      if (ids.includes(b.id)) return { ...b, region: 'hand' };
+      return b.region === 'hand' ? { ...b, region: 'unassigned' } : b;
+    }) });
   };
 
-  const apply = () => {
-    if (!ready) return;
-    const toTile = (key: string | null): Tile => {
-      const entry = optionFor(key);
-      if (!entry) throw new Error('Unknown tile');
-      return createTile(entry.suit, entry.value);
-    };
-    if (!onApply(handKeys.map(toTile), river.map(b => toTile(b.key)))) {
-      setError(zh ? '导入失败，请查看上方的局面错误，修正后再试。' :
-        'Import failed. Correct the game state error shown above.');
+  const persist = (next: TableSet[]) => {
+    if (!saveTableSets(next)) {
+      setError(zh ? '本机空间不足或存储不可用，未保存牌组。' : 'Local storage unavailable. References were not saved.');
+      return false;
     }
+    setSets(next);
+    return true;
+  };
+  const addSet = () => {
+    const name = newName.trim();
+    if (!name || sets.some(s => s.name === name)) return;
+    if (persist([...sets, { name, samples: [] }])) {
+      selectSet(name); setNewName(''); setAddingSet(false);
+    }
+  };
+  const saveSamples = () => {
+    if (!currentSet || !samples.length) return;
+    const updated = addTableSamples(currentSet.samples, samples.map(b => ({ key: b.key, ink: b.ink })));
+    if (persist(sets.map(s => s === currentSet ? { ...s, samples: updated } : s))) {
+      setError('');
+      setSaved(zh ? '本次核对的牌面已记入当前牌组。' : 'Reviewed faces saved to this set.');
+      setScan({ ...scan, boxes: boxes.map(b => ({ ...b, corrected: false })) });
+    }
+  };
+  const apply = () => {
+    if (!canApply) return;
+    const reason = onApply(handKeys.map(toTile), river.map(b => toTile(b.key)));
+    setError(reason ?? '');
+    if (reason) return;
+    editor.current?.close();
+    saveSamples();
+  };
+
+  const candidate = (source: string, b?: RawDetection) => {
+    if (!b) return null;
+    const key = keyFromModelLabel(b.label);
+    return <button type="button" className={actionStyle} onClick={() => choose(key)} disabled={!key}>
+      {source} {key ? nameOf(key) : b.label} · {b.confidence.toFixed(2)}
+    </button>;
   };
 
   return (
-    <details className="bg-white rounded-2xl border-2 border-blue-100 p-3">
+    <details className="bg-white rounded-2xl border-2 border-blue-100 p-3 text-xs">
       <summary className="cursor-pointer text-sm font-black text-[#1A237E]">
         {zh ? '真实牌桌照片 · 本机 YOLO（实验功能）' : 'Real-table photo · offline YOLO (experimental)'}
       </summary>
-      <p className="mt-2 text-xs text-gray-600">
-        {zh ? '只读本地相册。选择自己的手牌，必要时纠正牌面或补漏；其余检测框可忽略。此入口不推断时间顺序。'
-          : 'On-device photos only. Select your hand tiles and correct any mistakes. Other detections may be ignored. No chronology is inferred.'}
-      </p>
-      <p className="mt-1 text-xs text-gray-500">{availability === 'checking' ? 'Checking local model…' : status}</p>
-      {availability === 'ready' && (
-        <label className="inline-flex rounded-lg bg-[#1A237E] text-white text-sm font-bold px-4 py-2 mt-2 cursor-pointer">
-          {busy ? (zh ? '识别中…' : 'Detecting…') : (zh ? '选择牌桌照片' : 'Choose photo')}
+      <p className="mt-2 text-gray-600">{zh
+        ? '只在本机识别。先试选前排或点框分配，再核对单牌。只把确定的公开弃牌标为牌河。'
+        : 'On-device only. Select a row or tap boxes, then check the faces. Mark only confirmed discards as river.'}</p>
+      {status && <p className="mt-1 text-gray-500">{status}</p>}
+      {ready && <div className="flex flex-wrap items-center gap-2 mt-3">
+        <label className="inline-flex rounded-lg bg-[#1A237E] text-white font-bold px-3 py-2.5 cursor-pointer">
+          {busy ? (zh ? '识别中…' : 'Reading…') : (zh ? '选择牌桌照片' : 'Choose photo')}
           <input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp"
             disabled={busy} onChange={e => { void read(e.target.files?.[0]); e.target.value = ''; }} />
         </label>
-      )}
-      {error && <p role="alert" className="mt-2 text-xs text-red-600">{error}</p>}
-      {photo && (
-        <>
-          <p className="mt-2 text-xs text-gray-500">
-            {zh ? `检出 ${boxes.length} 个候选 · ${duration ?? '?'} ms（不代表准确率）` :
-              `${boxes.length} candidates · ${duration ?? '?'} ms (not accuracy)`}
-          </p>
-          <div className="relative mt-2">
-            <img src={photo} alt="locally selected mahjong table" className="w-full" />
-            {boxes.map(box => (
-              <button key={box.id} type="button"
-                title={zh ? `第${box.id + 1}张：点按切换归属` : `Tile ${box.id + 1}: tap to change region`}
-                aria-label={zh ? `第${box.id + 1}张，当前${box.region}，点按切换` :
-                  `Tile ${box.id + 1}, ${box.region}, tap to change`}
-                onClick={() => update(box.id, { region: nextRegion(box.region) })}
-                className={`absolute border-2 rounded-sm ${box.region === 'hand' ? 'border-green-500 bg-green-500/15' :
-                  box.region === 'river' ? 'border-blue-500 bg-blue-500/15' :
-                    box.region === 'ignore' ? 'border-gray-500/60' : 'border-amber-400'}`}
-                style={{ left: `${box.x1 * 100}%`, top: `${box.y1 * 100}%`,
-                  width: `${(box.x2 - box.x1) * 100}%`, height: `${(box.y2 - box.y1) * 100}%`,
-                  minWidth: 16, minHeight: 18 }}>
-                <span className="absolute -top-3 left-0 text-[9px] bg-white text-black">{box.id + 1}</span>
-              </button>
-            ))}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-gray-600">{zh ? `手牌 ${handKeys.length} / 13–14 · 牌河 ${river.length} · 点图片框可切换区域` :
-              `Hand ${handKeys.length} / 13–14 · River ${river.length} · Tap photo boxes to assign`}</span>
-            <button type="button" onClick={() => suggestBottomHand(13)} disabled={boxes.length < 13}
-              className="border rounded px-2 py-1 disabled:opacity-40">{zh ? '试选底部13张' : 'Select bottom 13'}</button>
-            <button type="button" onClick={() => suggestBottomHand(14)} disabled={boxes.length < 14}
-              className="border rounded px-2 py-1 disabled:opacity-40">{zh ? '试选底部14张' : 'Select bottom 14'}</button>
-            <button type="button" onClick={() => { setBoxes(old => old.map(b => ({ ...b, region: 'unassigned' }))); setError(''); }}
-              className="border rounded px-2 py-1">{zh ? '清空归属' : 'Clear regions'}</button>
-          </div>
-          <p className="mt-1 text-[11px] text-gray-500">{zh ? '底部试选只是按画面位置选择，可能包含误框；可直接点图中框或下方菜单调整。' :
-            'Bottom selection is a positional shortcut, not a guaranteed hand; adjust any incorrect boxes.'}</p>
-          <div className="mt-3 max-h-72 overflow-y-auto space-y-1">
-            {boxes.map(box => (
-              <div className="flex gap-2 items-center text-xs" key={box.id}>
-                <span className="w-9 shrink-0 text-gray-500">#{box.id + 1}</span>
-                <span className="w-20 truncate" title={box.label}>{box.label} · {Math.round(box.confidence * 100)}%</span>
-                <select aria-label={`Region ${box.id + 1}`} className="min-w-0 flex-1 border rounded p-1"
-                  value={box.region} onChange={e => update(box.id, { region: e.target.value as Region })}>
-                  <option value="unassigned">{zh ? '未分配' : 'Unassigned'}</option>
-                  <option value="hand">{zh ? '本人手牌' : 'My hand'}</option>
-                  <option value="river">{zh ? '已确认牌河' : 'Confirmed river'}</option>
-                  <option value="ignore">{zh ? '忽略' : 'Ignore'}</option>
-                </select>
-                <select aria-label={`Tile ${box.id + 1}`} className="min-w-0 flex-1 border rounded p-1"
-                  value={box.key ?? ''} onChange={e => update(box.id, { key: e.target.value || null })}>
-                  <option value="">{zh ? '未知/红五' : 'Unknown/red five'}</option>
-                  {TILE_OPTIONS.map(t => <option key={t.key} value={t.key}>{t.name}</option>)}
-                </select>
-              </div>
-            ))}
-          </div>
-          <div className="mt-3 space-y-1">
-            <p className="text-xs font-bold">{zh ? '补录漏检的本人手牌' : 'Add missed hand tiles'}</p>
-            {missing.map((key, index) => (
-              <div className="flex gap-2" key={index}>
-                <select className="flex-1 border rounded p-1 text-xs" value={key}
-                  onChange={e => { setMissing(old => old.map((x, i) => i === index ? e.target.value : x)); }}>
-                  <option value="">{zh ? '选择牌面' : 'Choose face'}</option>
-                  {TILE_OPTIONS.map(t => <option key={t.key} value={t.key}>{t.name}</option>)}
-                </select>
-                <button type="button" onClick={() => { setMissing(old => old.filter((_, i) => i !== index)); }}
-                  className="px-2 border rounded">{zh ? '删除' : 'Remove'}</button>
-              </div>
-            ))}
-            <button type="button" disabled={handKeys.length >= 14}
-              onClick={() => { setMissing(old => [...old, '']); }}
-              className="text-xs underline disabled:opacity-40">{zh ? '+ 补一张手牌' : '+ Missing tile'}</button>
-          </div>
-          {(counts || conflicts) && (
-            <p role="alert" className="text-xs text-red-700 mt-2">
-              {zh ? '已分配候选存在重复框或同牌超过四张，请修正或忽略误检框。' : 'Assigned boxes overlap or exceed four copies. Review duplicates.'}
-            </p>
-          )}
-          {!ready && <p className="mt-2 text-xs text-gray-600" role="status">
-            {zh ? `请选择13或14张手牌（当前${handKeys.length}张）；未分配牌不参与导入。` :
-              `Select 13 or 14 hand tiles (currently ${handKeys.length}); unassigned detections are ignored.`}
-          </p>}
-          <button type="button" disabled={!ready} onClick={apply}
-            className="mt-3 rounded-lg bg-[#CCFF00] border-2 border-black text-black font-black px-3 py-2 text-sm disabled:opacity-40">
-            {zh ? `确认导入 ${handKeys.length} 张暗手 + ${river.length} 张已见牌` :
-              `Confirm ${handKeys.length} hand + ${river.length} visible river tiles`}
+        {scan && <button type="button" className={actionStyle} disabled={busy} onClick={() => editor.current?.showModal()}>
+          {zh ? '继续核对上一张' : 'Review last photo'}
+        </button>}
+      </div>}
+      {error && <p role="alert" className="mt-2 text-red-700">{error}</p>}
+      {saved && <p role="status" className="mt-2 text-teal-800">{saved}</p>}
+      <dialog ref={editor} aria-label={zh ? '核对实拍手牌' : 'Review table photo'}
+        className="mc-photo-editor rounded-2xl bg-white text-xs text-slate-800 shadow-xl">
+        <header className="sticky top-0 z-20 flex flex-wrap items-center gap-2 border-b bg-white p-3">
+          <h3 className="text-base text-[#1A237E] font-black">{zh ? '核对实拍手牌' : 'Review table photo'}</h3>
+          <button type="button" className={`${actionStyle} ml-auto`} onClick={() => editor.current?.close()}>
+            {zh ? '收起' : 'Close'}
           </button>
-          <p className="mt-1 text-[11px] text-gray-500">
-            {zh ? '仅使用已核对的牌。公共牌只作为可见数量，不能据此推断出牌先后；确认后替换当前局面，可撤销。'
-              : 'Only reviewed tiles are recorded. River tile order is unknown. Replaces the current state; undo is available.'}
-          </p>
-        </>
-      )}
+        </header>
+        <div className="p-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <select aria-label={zh ? '现实牌组' : 'Physical set'} className="border rounded-lg p-2 max-w-full"
+              value={setName} onChange={e => selectSet(e.target.value)}>
+              <option value="">{zh ? '不使用参考库' : 'No references'}</option>
+              {sets.map(s => <option key={s.name} value={s.name}>{s.name} · {s.samples.length}</option>)}
+            </select>
+            <button type="button" className={actionStyle} onClick={() => setAddingSet(!addingSet)}>
+              {addingSet ? (zh ? '取消' : 'Cancel') : (zh ? '+ 新牌组' : '+ New set')}
+            </button>
+          </div>
+          {addingSet && <div className="mt-2 flex gap-2">
+            <input placeholder={zh ? '给这副实体牌取名' : 'Name this physical set'} maxLength={32} value={newName}
+              className="border rounded-lg min-w-0 flex-1 p-2" onChange={e => setNewName(e.target.value)} />
+            <button type="button" className={actionStyle} onClick={addSet}
+              disabled={!newName.trim() || sets.some(s => s.name === newName.trim())}>{zh ? '创建' : 'Create'}</button>
+          </div>}
+          {currentSet && <div className="mt-2 flex flex-wrap items-center gap-2 text-gray-600">
+            <span>{zh ? '修改牌面会勾选记住。可单独保存，也可导入时保存。忽略的框不记，每种最多 3 份，不存原图。' :
+              'Edited faces are checked. Save here or on import. Skips ignored tiles. Up to 3 per tile, no photos.'}</span>
+            <button type="button" className="underline" onClick={() => {
+              if (window.confirm(zh ? `移除「${setName}」和它的本机参考样本？` : `Remove ${setName} and its local samples?`) &&
+                persist(sets.filter(s => s !== currentSet))) selectSet('');
+            }}>{zh ? '移除牌组' : 'Remove set'}</button>
+          </div>}
+          {scan && <div className="mt-3 grid gap-4 lg:grid-cols-[1.15fr_1fr] items-start">
+            <div className="min-w-0 lg:sticky lg:top-16">
+              <div className="rounded-xl bg-slate-100 px-1 py-2">
+                <div className="relative mx-auto w-fit max-w-full">
+                  <img src={scan.photo} alt={zh ? '本机牌桌照片' : 'Local table photo'} className="block max-w-full max-h-[42vh] lg:max-h-[62vh] w-auto" />
+                  {boxes.map(b => (
+                    <button key={b.id} type="button"
+                      aria-label={zh ? `第${b.id + 1}张，${regionNames[regions.indexOf(b.region)]}，点按切换` :
+                        `Tile ${b.id + 1}, ${b.region}, tap to change`}
+                      onClick={() => update(b.id, { region: regions[(regions.indexOf(b.region)+1)%4] })}
+                      className={`absolute border-2 rounded-sm ${regionColor[b.region]} ${b === active ? 'ring-2 ring-pink-600 z-10' : ''}`}
+                      style={{ left: `${b.x1*100}%`, top: `${b.y1*100}%`, width: `${(b.x2-b.x1)*100}%`, height: `${(b.y2-b.y1)*100}%` }}>
+                      <span className="absolute bottom-0 left-0 text-[9px] bg-white/90 text-black">{b.id + 1}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="mt-3 text-gray-500" role="status">
+                {zh ? `检出 ${boxes.length} 个候选 · 共 ${scan.elapsedMs} ms` : `${boxes.length} candidates · ${scan.elapsedMs} ms total`}
+                {' · YOLO '}{scan.firstMs}{scan.secondMs !== null ? ` + ${scan.secondMs}` : ''} ms
+              </p>
+              <p className="mt-2 text-gray-600">{zh ? '点照片框切换归属，点单牌放大纠错。黄框未分配，绿框手牌，蓝框牌河。' :
+                'Tap a photo box to cycle regions. Tap a crop to edit. Amber unassigned, green hand, blue river.'}</p>
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={() => suggest(scan.rowIds)} disabled={!scan.rowIds.length} className={actionStyle}>
+                  {zh ? `试选前排 ${scan.rowIds.length} 张` : `Select front row (${scan.rowIds.length})`}
+                </button>
+                {scan.rowIds.length === 14 && <button type="button" className={actionStyle}
+                  onClick={() => suggest(scan.rowIds.slice(0, 13))}>{zh ? '只选前 13 张' : 'First 13 only'}</button>}
+                {[13, 14].includes(boxes.length) && scan.rowIds.length < boxes.length &&
+                  <button type="button" className={actionStyle} onClick={() => suggest(boxes.map(b => b.id))}>
+                    {zh ? `试选全部 ${boxes.length} 框` : `Select all ${boxes.length} boxes`}
+                  </button>}
+                <button type="button" className={actionStyle} onClick={() => {
+                  setScan({ ...scan, boxes: boxes.map(b => ({ ...b, region: 'unassigned' })) });
+                  setActiveId(null); setError('');
+                }}>{zh ? '清空归属' : 'Clear regions'}</button>
+                <strong className="text-emerald-800">{zh ? `手牌 ${handKeys.length}` : `Hand ${handKeys.length}`}</strong>
+                <strong className="text-blue-800">{zh ? `牌河 ${river.length}` : `River ${river.length}`}</strong>
+                {!!selected.length && <button type="button" className="ml-auto underline" onClick={() => setShowAll(!showAll)}>
+                  {showAll ? (zh ? '只看已选' : 'Selected only') : (zh ? '查看全部' : 'Show all')}
+                </button>}
+              </div>
+              <div className="mt-2 flex gap-1 flex-wrap max-h-48 overflow-y-auto">
+                {shown.map(b => <button type="button" key={b.id} aria-pressed={active === b}
+                  aria-label={`#${b.id+1} ${nameOf(b.key)}`} onClick={() => setActiveId(b.id)}
+                  className={`shrink-0 p-0.5 rounded-lg border-2 ${regionColor[b.region]} ${b === active ? 'outline outline-pink-600 -outline-offset-2' : ''}`}>
+                  <img className="w-10 rounded" alt="" src={b.preview} />
+                  <span className={b.key ? 'font-bold' : 'font-black text-red-700'}>{b.key ? nameOf(b.key) : (zh ? '待核' : '?')}</span>
+                </button>)}
+              </div>
+              {active && <div className="mt-3 rounded-xl p-2 bg-blue-50">
+                <div className="flex items-start gap-3">
+                  <div className="shrink-0">
+                    <img src={active.preview} alt={zh ? '校正后牌面' : 'Rectified face'} className="w-16 rounded-lg" />
+                    <button type="button" className="mt-1 w-full underline py-1" onClick={() => update(active.id, rotateFace(scan.image, active))}>
+                      {zh ? '旋转 90°' : 'Turn 90°'}
+                    </button>
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex gap-1 items-center flex-wrap">
+                      <strong>#{active.id+1}</strong>
+                      {regions.map((r, i) => <button type="button" key={r} aria-pressed={active.region === r}
+                        className={`rounded-lg px-2 py-2 font-bold ${active.region === r ? 'bg-[#1A237E] text-white' : 'bg-white text-gray-600'}`}
+                        onClick={() => update(active.id, { region: r })}>{regionNames[i]}</button>)}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <select aria-label={zh ? '核对牌面' : 'Review face'} className="rounded-lg border p-2 text-sm font-bold"
+                        value={active.key ?? ''} onChange={e => choose(e.target.value || null)}>
+                        <option value="">{zh ? '未知 / 红五' : 'Unknown / red five'}</option>
+                        {TILE_OPTIONS.map(t => <option key={t.key} value={t.key}>{t.name}</option>)}
+                      </select>
+                      {currentSet && active.region !== 'ignore' && active.ink && active.key && <label className="flex items-center gap-1">
+                        <input type="checkbox" checked={!!active.corrected} onChange={e => update(active.id, { corrected: e.target.checked })} />
+                        {zh ? '记住该牌面' : 'Remember face'}</label>}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {candidate('YOLO', active)}
+                      {candidate(zh ? '次选' : 'Alt', active.alternative)}
+                      {candidate(zh ? '复读' : 'Crop', active.secondRead)}
+                      {active.samePhoto && <button type="button" className={actionStyle} onClick={() => choose(active.samePhoto.key)}>
+                        {zh ? '同图复核' : 'Same photo'} · {nameOf(active.samePhoto.key)} · {active.samePhoto.similarity.toFixed(2)}
+                      </button>}
+                      {active.mark && <button type="button" className={actionStyle} onClick={() => choose(active.mark)}>
+                        {zh ? '印纹' : 'Print'} · {nameOf(active.mark)}</button>}
+                    </div>
+                  </div>
+                </div>
+                {match && match.similarity >= .60 && <button type="button" onClick={() => choose(match.key)}
+                  className="mt-2 w-full rounded-lg border border-teal-300 text-teal-900 bg-white p-2 text-left font-bold">
+                  {zh ? `同组参考 · ${nameOf(match.key)} · 相似度 ${match.similarity.toFixed(2)}` :
+                    `Reference · ${nameOf(match.key)} · similarity ${match.similarity.toFixed(2)}`}
+                  {match.margin === null ? (zh ? ' · 仅一种参考' : ' · one class') :
+                    (zh ? ` · 与次选差 ${match.margin.toFixed(2)}` : ` · gap ${match.margin.toFixed(2)}`)}
+                  {zh ? ' · 点按采用' : ' · tap to use'}
+                </button>}
+              </div>}
+              {currentSet && !!samples.length && <button type="button" className={`mt-2 ${actionStyle}`} onClick={saveSamples}>
+                {zh ? `仅保存 ${samples.length} 个参考，不导入局面` : `Save ${samples.length} references without importing`}
+              </button>}
+              {saved && <p role="status" className="mt-2 text-teal-800">{saved}</p>}
+              <div className="mt-3 flex gap-2 flex-wrap items-center">
+                {missing.map((key, i) => <div key={i} className="flex gap-1 rounded-lg border">
+                  <select aria-label={zh ? `补录第${i+1}张` : `Missing tile ${i+1}`} className="p-2 rounded-lg" value={key}
+                    onChange={e => setMissing(old => old.map((value, n) => i === n ? e.target.value : value))}>
+                    <option value="">{zh ? '选择牌面' : 'Choose face'}</option>
+                    {TILE_OPTIONS.map(t => <option key={t.key} value={t.key}>{t.name}</option>)}
+                  </select>
+                  <button type="button" onClick={() => setMissing(old => old.filter((_, n) => i !== n))}
+                    className="px-2">{zh ? '删除' : 'Remove'}</button>
+                </div>)}
+                <button type="button" disabled={handKeys.length >= 14} className={actionStyle}
+                  onClick={() => setMissing(old => [...old, ''])}>{zh ? '+ 补一张手牌' : '+ Missing tile'}</button>
+              </div>
+              {extra && <p role="alert" className="text-red-700 mt-2">{zh ? `${nameOf(extra)}超过四张，请检查手牌和牌河。` :
+                `More than four copies of ${nameOf(extra)}. Check both regions.`}</p>}
+              {!canApply && <p className="mt-2 text-gray-700" role="status">
+                {unknown ? (zh ? `仍有 ${unknown} 张待核对，请选择牌面或取消归属。` : `Check or unassign ${unknown} unknown tiles.`) :
+                  !extra && (zh ? '请选择 13 或 14 张本人手牌。' : 'Select your 13 or 14 hand tiles.')}
+              </p>}
+              <button type="button" disabled={!canApply} onClick={apply}
+                className="mt-3 rounded-lg bg-[#CCFF00] border-2 border-black text-black font-black px-3 py-2 text-sm disabled:opacity-40">
+                {zh ? `确认导入 ${handKeys.length} 张暗手 + ${river.length} 张已见牌` :
+                  `Confirm ${handKeys.length} hand + ${river.length} visible river tiles`}
+              </button>
+              <p className="mt-2 text-gray-600">{zh ? '替换当前局面，可撤销。未分配和忽略的框不导入，不推断摸打顺序。' :
+                'Replaces the current position with undo. Unassigned and ignored boxes are excluded. No play history inferred.'}</p>
+              {error && <p role="alert" className="mt-2 text-red-700">{error}</p>}
+            </div>
+          </div>}
+        </div>
+      </dialog>
     </details>
   );
 };

@@ -85,6 +85,18 @@ body {
   align-content: start;
 }
 
+.mc-photo-editor {
+  width: var(--content-max);
+  max-width: calc(100vw - var(--safe-left) - var(--safe-right) - 1rem);
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 1rem);
+  margin: auto;
+  padding: 0;
+  overscroll-behavior: contain;
+}
+.mc-photo-editor::backdrop {
+  background: rgb(15 23 42 / 55%);
+}
+
 .mc-fab {
   bottom: calc(1.5rem + var(--safe-bottom));
   right: calc(1.5rem + var(--safe-right));

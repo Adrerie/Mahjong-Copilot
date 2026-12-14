@@ -1,4 +1,5 @@
 import { GameMode } from '../types';
+import { TEXT } from '../constants';
 import type { AnalysisResult, FanSuggestion, Language, Tile } from '../types';
 import { TILE_OPTIONS } from './mcrScreenshot';
 
@@ -30,9 +31,8 @@ const tileList = (tiles: Tile[], max: number): string => {
   return names.length ? names.join(' / ') + (tiles.length > max ? ` 等${tiles.length}种` : '') : '';
 };
 
-/** A suggestion with未补齐的缺牌 is a direction, not something already构成。 */
-const suggestionLine = (suggestion: FanSuggestion, lang: Language): string => {
-  const complete = suggestion.missingTiles.length === 0;
+const suggestionLine = (suggestion: FanSuggestion, lang: Language, winningShape: boolean): string => {
+  const complete = winningShape && suggestion.missingTiles.length === 0;
   const label = complete
     ? (lang === 'zh' ? '已构成' : 'formed')
     : (lang === 'zh' ? '潜力' : 'potential');
@@ -42,10 +42,13 @@ const suggestionLine = (suggestion: FanSuggestion, lang: Language): string => {
 const routeLabel = (result: AnalysisResult, mode: GameMode, lang: Language): string => {
   const zh = lang === 'zh';
   const best = result.bestDiscard;
+  if (mode === GameMode.Sichuan && result.suggestions.some(s => s.name === TEXT[lang].huaZhu)) {
+    return zh ? '先打完定缺花色' : 'Discard the void suit first';
+  }
   const strongPattern = result.suggestions.find(item => item.baseFan >= 6 && item.missingTiles.length <= 2);
   if (best && best.ukeireTiles >= 5) return zh ? '路线：牌效率优先' : 'Route: efficiency';
   if (strongPattern) return zh ? '路线：番型潜力优先' : 'Route: pattern value';
-  if (mode === GameMode.Sichuan) return zh ? '路线：定缺内求稳' : 'Route: stay inside the void suit';
+  if (mode === GameMode.Sichuan) return zh ? '路线：保留两门有效牌' : 'Route: keep the two playable suits';
   return zh ? '路线：平衡' : 'Route: balanced';
 };
 
@@ -68,23 +71,34 @@ export const formatOverlayAnalysis = (
   let patternLine = '';
   let route = '';
 
-  const patterns = (result.suggestions ?? []).slice(0, 2).map(item => suggestionLine(item, lang));
+  const patterns = result.isWinning && mode === GameMode.MCR
+    ? result.suggestions.flatMap(item => item.patternDetails).filter(detail => /\(\d+番\)$/.test(detail)).slice(0, 3)
+    : result.suggestions.filter(s => s.name !== TEXT[lang].huaZhu).slice(0, 2)
+      .map(item => suggestionLine(item, lang, !!result.isWinning));
   patternLine = patterns.length
-    ? (zh ? '牌型：' : 'Pattern: ') + patterns.join(zh ? ' · ' : ' · ')
+    ? (zh ? '牌型：' : 'Pattern: ') + patterns.join(' · ')
     : '';
 
   if (result.status === 'invalid' || result.status === 'incomplete') {
     headline = zh ? '牌数不完整' : 'Hand size is incomplete';
     summary = zh ? '先补全手牌再识别' : 'Complete the hand first';
     if (result.scoreNote) detailLines.push(result.scoreNote);
-  } else if (result.isWinning) {
-    headline = zh ? '可以和牌' : 'Legal win';
-    summary = result.scoreNote ?? '';
-    route = routeLabel(result, mode, lang);
-  } else if (result.status === 'completeShapeScoreUnverified') {
+  } else if (result.isWinning || result.status === 'completeShapeScoreUnverified') {
     headline = zh ? '结构成牌' : 'Winning shape';
     summary = zh ? '起和条件待确认' : 'Win conditions unverified';
-    route = routeLabel(result, mode, lang);
+    if (result.isWinning && (mode === GameMode.Sichuan || result.mcrEligibility === 'met')) {
+      if (!result.contextPending) headline = zh ? '可以和牌' : 'Legal win';
+      summary = mode === GameMode.Sichuan
+        ? result.suggestions[0]?.scoreText ?? ''
+        : (zh ? '已达8番起和线' : '8-fan minimum met');
+    } else if (mode === GameMode.MCR) {
+      summary = result.mcrEligibility === 'unmet'
+        ? (zh ? '不足8番' : 'Below 8 fan')
+        : (zh ? '8番起和待核' : '8-fan minimum unverified');
+    }
+    if (mode === GameMode.MCR && result.scoreEstimate != null) {
+      summary += zh ? ` · 已确认${result.scoreEstimate}番` : ` · ${result.scoreEstimate} fan confirmed`;
+    }
   } else if (result.status === 'ready' || result.status === 'deadWait') {
     headline = result.status === 'deadWait'
       ? (zh ? '结构听牌（死叫）' : 'Structural wait (dead)')
@@ -94,16 +108,13 @@ export const formatOverlayAnalysis = (
       detailLines.push(zh ? '国标：8番资格仍需核对' : 'MCR: 8-fan eligibility still needs checking');
     }
     route = routeLabel(result, mode, lang);
-  } else if (result.bestDiscard) {
+  } else if (result.bestDiscard && !result.improvingDraws) {
     headline = (zh ? '建议：打 ' : 'Discard: ') + overlayTileText(result.bestDiscard.tile);
     const shantenText = result.shanten === null ? '' : `${result.shanten}${zh ? '向听' : '-shanten'}`;
     summary = zh
       ? `${shantenText} · ${result.bestDiscard.ukeireTiles}种${result.bestDiscard.ukeire}张进张`
       : `${shantenText} · ${result.bestDiscard.ukeireTiles} kinds / ${result.bestDiscard.ukeire} tiles`;
     detailLines.push((zh ? '原因：' : 'Why: ') + result.bestDiscard.reason);
-    detailLines.push(zh
-      ? `效率：${result.bestDiscard.ukeireTiles}种 / ${result.bestDiscard.ukeire}张`
-      : `Efficiency: ${result.bestDiscard.ukeireTiles} kinds / ${result.bestDiscard.ukeire} tiles`);
     route = routeLabel(result, mode, lang);
   } else {
     // 13 tiles (or a draw turn without a legal discard set): show draws, never a discard.
@@ -128,10 +139,6 @@ export const formatOverlayAnalysis = (
     route = routeLabel(result, mode, lang);
   }
 
-  if (result.scoreNote && !detailLines.includes(result.scoreNote) && result.isWinning) {
-    detailLines.push(result.scoreNote);
-  }
-  if (patternLine) detailLines.push(patternLine);
   if (warning) detailLines.push((zh ? '警告：' : 'Warning: ') + warning);
 
   return { headline, summary, patternLine, route, detailLines, warning };
@@ -144,4 +151,31 @@ export const renderOverlayPanel = (view: OverlayView): OverlayPanelText => {
     .filter(Boolean)
     .join('\n');
   return { collapsed, expanded, warning: view.warning };
+};
+
+/** A photo only accounts for confirmed visible tiles. The 13-tile draw list may be truncated. */
+export const formatPhotoPanel = (
+  result: AnalysisResult, mode: GameMode, lang: Language, riverCount: number,
+) => {
+  const zh = lang === 'zh';
+  const view = formatOverlayAnalysis(result, mode, lang);
+  if (result.isWinning) {
+    view.headline = zh ? '结构成牌' : 'Winning shape';
+    view.route = zh ? '和牌张与来源待核对' : 'Check winning tile and source';
+    view.detailLines.unshift(view.route);
+  }
+  view.headline = (zh ? '实拍 · ' : 'Photo · ') + view.headline;
+  const observation = zh ? `已核对牌河 ${riverCount} 张，牌墙和摸打历史未知。`
+    : `${riverCount} discards checked. Wall count and play history unknown.`;
+  view.detailLines.unshift(observation);
+  if (result.status === 'ready' || result.status === 'deadWait' || result.status === 'notReady') {
+    const limit = zh ? '张数为可见牌以外的未见上限' : 'Counts are unseen upper bounds';
+    if (result.bestDiscard && !result.improvingDraws) {
+      view.headline = (zh ? '实拍 · 若轮到你，打 ' : 'Photo · If your turn, discard ') +
+        overlayTileText(result.bestDiscard.tile);
+    }
+    view.route = [view.route, limit].filter(Boolean).join('\n');
+    view.detailLines.push(limit);
+  }
+  return { ...renderOverlayPanel(view), observation };
 };

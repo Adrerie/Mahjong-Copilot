@@ -353,7 +353,7 @@ public class GameOverlayService extends Service {
             panel.addView(detailView);
 
             TextView open = new TextView(this);
-            open.setText("展开/收起 · 主界面");
+            open.setText("展开 / 收起详情");
             open.setTextColor(Color.parseColor("#8CE99A"));
             open.setTextSize(11f);
             open.setPadding(0, dp(6), 0, 0);
@@ -386,11 +386,13 @@ public class GameOverlayService extends Service {
 
     private void renderPanel() {
         if (panel == null || collapsedView == null) return;
-        String headline = collapsedText.isEmpty() ? "点击悬浮球识别" : collapsedText;
-        collapsedView.setText(warningText.isEmpty() ? headline : headline + "\n⚠ " + warningText);
+        if (collapsedText.isEmpty()) expanded = false;
+        boolean showDetails = expanded && !expandedText.isEmpty();
+        collapsedView.setText(warningText.isEmpty() ? collapsedText : collapsedText + "\n⚠ " + warningText);
+        collapsedView.setVisibility(showDetails ? View.GONE : View.VISIBLE);
         detailView.setText(expandedText);
-        detailView.setVisibility(expanded && !expandedText.isEmpty() ? View.VISIBLE : View.GONE);
-        panel.setVisibility(expanded || !collapsedText.isEmpty() ? View.VISIBLE : View.GONE);
+        detailView.setVisibility(showDetails ? View.VISIBLE : View.GONE);
+        panel.setVisibility(collapsedText.isEmpty() ? View.GONE : View.VISIBLE);
         // Text length changes the panel height, which changes how far up it may sit.
         panel.post(this::anchorPanel);
     }

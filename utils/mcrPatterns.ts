@@ -236,10 +236,14 @@ const recognizeSetPatterns = (
   const pongs = views.filter(view => view.kind === 'pong');
   const chows = views.filter(view => view.kind === 'chow');
   let concealedPongs = pongs.filter(view => view.concealed).length;
-  if (winSource === 'claim' && ctx.winningTile) {
-    const win = tileToIndex(ctx.winningTile);
-    const canUseInChowOrPair = decomposition.pair === win || chows.some(view => view.indices.includes(win));
-    if (!canUseInChowOrPair && pongs.some(view => view.concealed && !view.kong && view.indices[0] === win)) concealedPongs--;
+  if (winSource !== 'selfDraw') {
+    // One concealed-hand pung may have been completed by a discard. An already
+    // declared concealed kong cannot be that pung, nor can a locked chow take the win.
+    const win = ctx.winningTile ? tileToIndex(ctx.winningTile) : null;
+    const canUseInChowOrPair = win !== null && (decomposition.pair === win ||
+      chows.some(view => view.concealed && view.indices.includes(win)));
+    if (!canUseInChowOrPair && pongs.some(view => view.concealed && !view.kong &&
+      (win === null || view.indices[0] === win))) concealedPongs--;
   }
   const kongCount = views.filter(view => view.kong).length;
   const pair = decomposition.pair;

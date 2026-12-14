@@ -79,7 +79,7 @@ export const planImportedState = (
   entry: GameState,
   mode: GameMode,
   hand: Tile[],
-  options: { importMode?: 'replace' | 'continue'; visibleRiver?: Tile[]; confirmedDiscard?: Tile | null } = {},
+  options: { importMode?: 'replace' | 'continue'; fromPhoto?: boolean; visibleRiver?: Tile[]; confirmedDiscard?: Tile | null } = {},
 ): GameState => {
   const { importMode = 'replace', visibleRiver, confirmedDiscard } = options;
   const voidSuit = mode === GameMode.Sichuan ? entry.voidSuit : null;
@@ -96,7 +96,9 @@ export const planImportedState = (
           winningTile: null, lastTile: null, afterKong: null, sichuanWinEvent: null }
       : { ...entry, hand, discards, voidSuit };
   }
-  return { ...emptyEntryState(mode), hand, discards: visibleRiver ?? [], voidSuit };
+  const fresh = emptyEntryState(mode);
+  if (options.fromPhoto) fresh.wallCount = null;
+  return { ...fresh, hand, discards: visibleRiver ?? [], voidSuit };
 };
 
 export const withConsistentContext = (state: GameState): GameState => {
@@ -350,7 +352,8 @@ export const decodeEntryState = (raw: string | null, mode: GameMode): GameState 
   const meldIds = melds.map(meld => meld.id);
   if (tileIds.some(id => id.length === 0) || new Set(tileIds).size !== tileIds.length ||
       meldIds.some(id => id.length === 0) || new Set(meldIds).size !== meldIds.length) return null;
-  if (!('wallCount' in state) || typeof state.wallCount !== 'number') return null;
+  if (!('wallCount' in state) || (state.wallCount !== null && typeof state.wallCount !== 'number')) return null;
+  const wallCount = typeof state.wallCount === 'number' ? state.wallCount : null;
 
   let voidSuit: Suit | null = null;
   if ('voidSuit' in state && state.voidSuit !== null && state.voidSuit !== undefined) {
@@ -401,7 +404,7 @@ export const decodeEntryState = (raw: string | null, mode: GameMode): GameState 
     sichuanWinEvent = state.sichuanWinEvent;
   }
   const candidate = withConsistentContext({
-    mode, wallCount: state.wallCount, voidSuit, hand, melds, discards, winSource,
+    mode, wallCount, voidSuit, hand, melds, discards, winSource,
     seatWind, roundWind, lastTile, afterKong, winningTile, sichuanWinEvent,
   });
   return validateGameState(candidate, 'zh', false).length === 0 ? candidate : null;

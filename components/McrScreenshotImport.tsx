@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { GameMode, Tile, Language } from '../types';
 import { createTile } from '../constants';
 import { compareHandSnapshots } from '../utils/gameSnapshot';
+import { recognizeGameHand } from '../utils/gameHandScan';
+import { storeVerifiedGameGlyphs } from '../utils/gameTileFaces';
 import {
-  recognizeMcrScreenshot, ScreenshotTile, TILE_OPTIONS, storeVerifiedGlyphs,
+  isScreenshotRatio, recognizeMcrScreenshot, ScreenshotTile, TILE_OPTIONS, storeVerifiedGlyphs,
 } from '../utils/mcrScreenshot';
 
 interface Props {
@@ -17,27 +19,52 @@ interface Props {
 /** Preview and repair a single 13+drawn screenshot. Never alter the game state before confirmation. */
 const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand, canContinue }) => {
   const [slots, setSlots] = useState<ScreenshotTile[]>([]);
+  const [scanned, setScanned] = useState(false);
+  const [gapIndex, setGapIndex] = useState<number | null>(null);
+  const [gapChoice, setGapChoice] = useState('');
   const [busy, setBusy] = useState(false);
   const [recordDiscard, setRecordDiscard] = useState(false);
   const [error, setError] = useState('');
   const zh = lang === 'zh';
   const sichuan = mode === GameMode.Sichuan;
-  const known = slots.filter(s => s.key !== null).length;
+  // Keep manual gap entries separate from the captured glyphs.
+  const keys = useMemo(() => {
+    const result = slots.map(slot => slot.key);
+    if (gapIndex !== null && gapChoice !== 'empty') result.splice(gapIndex, 0, gapChoice || null);
+    return result;
+  }, [slots, gapIndex, gapChoice]);
+  const known = keys.filter(Boolean).length;
   const duplicates = useMemo(() => {
     const count = new Map<string, number>();
-    for (const slot of slots) if (slot.key) count.set(slot.key, (count.get(slot.key) ?? 0) + 1);
+    for (const key of keys) if (key) count.set(key, (count.get(key) ?? 0) + 1);
     return [...count.entries()].filter(([, n]) => n > 4).map(([k]) => TILE_OPTIONS.find(o => o.key === k)?.name ?? k);
-  }, [slots]);
-  const ready = (slots.length === 13 || slots.length === 14) && known === slots.length && duplicates.length === 0;
+  }, [keys]);
+  const ready = (keys.length === 13 || keys.length === 14) && known === keys.length && duplicates.length === 0;
   const delta = useMemo(() => ready && canContinue && [13, 14].includes(currentHand.length)
-    ? compareHandSnapshots(currentHand.map(t => `${t.suit}${t.value}`), slots.map(s => s.key!))
-    : null, [ready, canContinue, currentHand, slots]);
+    ? compareHandSnapshots(currentHand.map(t => `${t.suit}${t.value}`), keys.map(key => key!))
+    : null, [ready, canContinue, currentHand, keys]);
 
   const readFile = async (file?: File) => {
     if (!file) return;
     setBusy(true); setSlots([]); setError(''); setRecordDiscard(false);
+    setScanned(false); setGapIndex(null); setGapChoice('');
     try {
-      setSlots(await recognizeMcrScreenshot(file));
+      const bitmap = await createImageBitmap(file);
+      try {
+        if (!isScreenshotRatio(bitmap.width, bitmap.height)) {
+          throw new Error(zh ? '仅支持 16:10 横屏游戏截图。' : 'Use a 16:10 landscape game screenshot.');
+        }
+        const scan = await recognizeGameHand(bitmap);
+        if (scan.slots.length === 13 || scan.slots.length === 14) {
+          setScanned(true);
+          setGapIndex(scan.gapIndex);
+          setSlots(scan.slots);
+        } else {
+          setSlots(await recognizeMcrScreenshot(bitmap));
+        }
+      } finally {
+        bitmap.close();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -52,13 +79,16 @@ const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand
 
   const apply = (mode: 'replace' | 'continue') => {
     if (!ready) return;
-    const tiles: Tile[] = slots.map(slot => {
-      const info = TILE_OPTIONS.find(option => option.key === slot.key)!;
+    const tiles: Tile[] = keys.map(key => {
+      const info = TILE_OPTIONS.find(option => option.key === key)!;
       return createTile(info.suit, info.value);
     });
     const committed = onApply(tiles, mode, mode === 'continue' && recordDiscard && delta?.kind === 'discard'
       ? delta.removed[0] : undefined);
-    if (committed) storeVerifiedGlyphs(slots);
+    if (committed) {
+      if (scanned) storeVerifiedGameGlyphs(slots);
+      else storeVerifiedGlyphs(slots);
+    }
   };
 
   return (
@@ -70,12 +100,9 @@ const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand
       </summary>
       <p className="text-xs text-gray-500 mt-2 mb-3">
         {zh
-          ? (sichuan
-            ? '仍按 16:10 横屏布局找底部13张及右侧单独摸入牌；四川截图若布局不同，槽位要逐张修正或改用手动录入。现有样本只覆盖11种牌面，不认识的牌必须逐张修正。定缺不会被推断，导入后请在下方核验缺门。截图仅在本机处理，导入可撤销。'
-            : '仅适配所提供的 16:10 横屏布局：底部13张及右侧单独摸入牌。现有样本只覆盖11种牌面；不认识的牌必须逐张修正。截图仅在本机处理；确认后的牌面可作为少量本地识别样本（非训练），导入可撤销。')
-          : (sichuan
-            ? 'Still assumes the 16:10 landscape layout: 13 bottom tiles plus an optional separate draw. If a Sichuan screenshot differs, correct every slot or enter tiles manually. Only 11 faces have samples. The void suit is never inferred; verify it below after importing.'
-            : 'For the supplied 16:10 landscape layout only: 13 hand tiles and optional separate draw. Reference samples cover only 11 faces; correct unknown tiles manually. Images stay on-device.')}
+          ? '仅支持 16:10 横屏游戏截图。请核对底部 13 或 14 张手牌，牌数不符时改用手动录入。截图仅在本机处理，确认后的字形保存在本机。'
+          : 'Use a 16:10 landscape screenshot. Check all 13 or 14 bottom tiles. Enter manually if the count is wrong. Screenshots are processed locally and verified glyphs stay on this device.'}
+        {sichuan && (zh ? '导入后请核验定缺。' : ' Verify the void suit after import.')}
       </p>
       <label className="inline-flex cursor-pointer rounded-lg bg-[#1A237E] text-white font-bold text-sm px-4 py-2">
         {busy ? (zh ? '识别中…' : 'Scanning…') : (zh ? '选择游戏截图' : 'Choose game screenshot')}
@@ -86,9 +113,21 @@ const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand
       {!!slots.length && (
         <>
           <p className="text-xs text-gray-600 mt-3 mb-2">
-            {zh ? `识别到 ${slots.length} 张，其中 ${known} 张已填写。请逐张核对后再导入。`
-              : `Found ${slots.length} slots; ${known} assigned. Review all before importing.`}
+            {zh ? `已填写 ${known} 张，请逐张核对后再导入。`
+              : `${known} tiles assigned. Review each tile before importing.`}
           </p>
+          {gapIndex !== null && (
+            <label className="block mb-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
+              {zh ? `第 ${gapIndex} 张后有空位，请补选漏识别的牌或确认无牌。`
+                : `Gap after tile ${gapIndex}. Select the missing tile or confirm the gap is empty.`}
+              <select className="ml-2 rounded border border-amber-500 bg-white p-1" value={gapChoice}
+                onChange={event => { setGapChoice(event.target.value); setRecordDiscard(false); }}>
+                <option value="">{zh ? '待确认' : 'Check gap'}</option>
+                <option value="empty">{zh ? '确认无牌（13 张）' : 'Empty (13 tiles)'}</option>
+                {TILE_OPTIONS.map(opt => <option key={opt.key} value={opt.key}>{opt.name}</option>)}
+              </select>
+            </label>
+          )}
           <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
             {slots.map(slot => (
               <div key={slot.index} className="border border-gray-200 rounded-lg p-1 text-center min-w-0">

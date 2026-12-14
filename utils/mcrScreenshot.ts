@@ -35,10 +35,10 @@ export const REFERENCE_GLYPHS: Record<string, string[]> = {
   m8: ['eeeeeeeeeeeeddddddddddddcccca89cccccccccba77ccccccc89cb68ccccca48cca47bcca57bccc8458cbbccccccba9ccccaababccccccb8897abccbbbba9889bbbbbba88787abbbbbb78787abbbbaa9868888aa99879788a67aaa97aa8988a',
        'eeeeeeeeeeeeddddddddddddcccc98acccccccccba69ccccccb7aca59ccccc849cc848bcc958cccb7459cbbcccccba9accccabbacccccccb7987acccbbbb9988abbbbbba88787abbbbba78788abbbbaa9868888a999788789968aaa97a98978a'],
   m9: ['eeeeeeeeeeeedddddbcdddddccccc948bcccccccb7344acccca653676bccccba75a5abbcccb95a86cb7bcc96ac957647ccbbbbb9aaabcccb8897abccbbbba9989bbbbbbb88787abbbbbb78787abbbbba9868898aa98879788a67aaa97998987a'],
-  s2: ['eeeeeeeeeeeeddddddcdddddcccccaa9ccccccccc9b9ccccccccc9b9ccccccccc9b9ccccccccc9a9ccccccccc9b9bcccccccc9a9bcccbbbbcbbbcbbba999bbbbbaa9a9a9bbbbb9a9a99abbbbba99a9a9bbbbb9a9a99abbbbba989999aaaaa9a9'],
+  s3: ['eeeeeeeeeeeeddddddcdddddcccccaa9ccccccccc9b9ccccccccc9b9ccccccccc9b9ccccccccc9a9ccccccccc9b9bcccccccc9a9bcccbbbbcbbbcbbba999bbbbbaa9a9a9bbbbb9a9a99abbbbba99a9a9bbbbb9a9a99abbbbba989999aaaaa9a9'],
   p1: ['eeeeeeeeeeeeddddddddddddccccccccccccccccbaaabccccca899a9989bb89aababaa9889abba9aaba98aba99999abaabb9979789abaaa9989899aa9bb9979799ab8aba99999aba88aaaa9aaba9b989aaaa9988bba88898889baaabaa9aaaaa'],
   p4: ['eeeeeeeeeeeeddddddddddddb999bcccb98879998bcb7888999989ca789889998aca689898889ccc9777cbbbcccccbbbccccccccccccccccccccccccbbbbbbbbbbbbbaaabbbbbaaa77877bbb8888788878ba7898788878ba889867876aaa8888'],
-  p6: ['eeeeeeeeeeeecaacdddddddd9999bccccccc99998999accc999879998baaba9b99997899ccccb9888989cccccbbbb999cccccccccb99ca989bcb989ab89998b89998a88988b88988b98889ba8888ba767abb8679a78887a88887978987a78887'],
+  p7: ['eeeeeeeeeeeecaacdddddddd9999bccccccc99998999accc999879998baaba9b99997899ccccb9888989cccccbbbb999cccccccccb99ca989bcb989ab89998b89998a88988b88988b98889ba8888ba767abb8679a78887a88887978987a78887'],
   z1: ['eeeeeeeeeeeeddddddddddddccccccccccccccccb79cccccccccc66accccccca8446acccccb865799bccca98746974acc969745966bccb6974785accbb8643689bbbbbb67657abbbbb86a69857aba87aa59b9656aaba749bbaa9aaaaa89aaaaa'],
   z4: ['fffffefeeeeeddddddddddddcccccccccccccccccccccccccccccc97accccccccca45bcccb77bcb45bcccc837cb45857a9637c9334684344897479bb78747a84abbb8b64ab849a998645bba544334599bbba88889abbbbbbbbbbaaaaaaaaaaaa'],
 };
@@ -125,8 +125,8 @@ export const isScreenshotRatio = (width: number, height: number): boolean =>
   width >= 1000 && height >= 600 && Math.abs(width / height - 1.6) < 0.04;
 
 /** Screen/file snapshot -> 13 baseline hand slots + optional separated 14th tile. */
-export const recognizeMcrScreenshot = async (file: File): Promise<ScreenshotTile[]> => {
-  const bitmap = await createImageBitmap(file);
+export const recognizeMcrScreenshot = async (file: File | ImageBitmap): Promise<ScreenshotTile[]> => {
+  const bitmap = file instanceof File ? await createImageBitmap(file) : file;
   try {
     if (!isScreenshotRatio(bitmap.width, bitmap.height)) {
       throw new Error('当前仅支持 16:10 横屏游戏截图（与示例相同布局）');
@@ -172,6 +172,6 @@ export const recognizeMcrScreenshot = async (file: File): Promise<ScreenshotTile
     }
     return results;
   } finally {
-    bitmap.close();
+    if (bitmap !== file) bitmap.close();
   }
 };

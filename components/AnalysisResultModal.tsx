@@ -3,14 +3,38 @@ import React from 'react';
 import { AnalysisResult, GameMode, Language } from '../types';
 import { TEXT } from '../constants';
 import TileUI from './TileUI';
+import { pushOverlayText, readOverlayStatus } from '../utils/gameOverlay';
+import type { formatPhotoPanel } from '../utils/overlayFormatter';
+
+type PhotoPanel = ReturnType<typeof formatPhotoPanel>;
 
 interface Props {
   result: AnalysisResult | null;
   lang: Language;
   onClose: () => void;
+  photoPanel?: PhotoPanel | null;
+  onPhotoPublished?: (panel: PhotoPanel) => void;
 }
 
-const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose }) => {
+// A still image never starts screen recording. An already active panel can show the same summary.
+const PhotoCopilot = ({ panel, lang, onPublished }: { panel: PhotoPanel; lang: Language; onPublished?: (panel: PhotoPanel) => void }) => {
+  const [running, setRunning] = React.useState(false);
+  const [sent, setSent] = React.useState(false);
+  const zh = lang === 'zh';
+  React.useEffect(() => { void readOverlayStatus().then(s => setRunning(s.running)); }, []);
+  return <section className="rounded-2xl bg-[#1F2A44] text-white p-3">
+    <p className="text-sm font-bold whitespace-pre-line">{panel.collapsed}</p>
+    <p className="text-xs mt-1 text-blue-100">{panel.observation}</p>
+    {running && <button type="button" className="mt-2 rounded-lg bg-[#CCFF00] text-black px-3 py-2 text-xs font-bold"
+      disabled={sent} onClick={async () => {
+        if (await pushOverlayText(panel)) { onPublished?.(panel); setSent(true); }
+        else setRunning(false);
+      }}>{sent ? (zh ? '已显示在悬浮窗' : 'Shown in overlay') :
+        (zh ? '显示在当前悬浮窗' : 'Show in active overlay')}</button>}
+  </section>;
+};
+
+const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose, photoPanel, onPhotoPublished }) => {
   if (!result) return null;
   const t = TEXT[lang];
 
@@ -49,6 +73,7 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose }) => {
         </div>
 
         <div className="p-4 sm:p-6 overflow-y-auto space-y-6 no-scrollbar bg-gray-50/50">
+          {photoPanel && <PhotoCopilot panel={photoPanel} lang={lang} onPublished={onPhotoPublished} />}
           
           {/* 1. Best Discard Section */}
           {result.bestDiscard && (
@@ -70,12 +95,13 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose }) => {
                    <p className="text-[#37474F] font-bold text-sm sm:text-base leading-relaxed mb-1">
                      {result.isWinning && result.mode === GameMode.MCR
                        ? (lang === 'zh' ? '先核对国标8番起和条件；若当前不能和，可参考继续打的建议。' : 'Check the 8-fan win requirement first. If you cannot win, consider this continuation.')
-                       : t.discardHint}
+                       : result.bestDiscard.reason || t.discardHint}
                    </p>
-                   <p className="text-xs text-gray-400 font-mono">{result.bestDiscard.reason}</p>
                    <div className="mt-2 inline-flex items-center gap-2 self-center sm:self-start bg-green-50 text-green-700 px-3 py-1 rounded-lg border border-green-100">
                        <span className="text-xs font-bold uppercase">{t.efficiency}</span>
-                       <span className="font-mono font-black">{result.bestDiscard.ukeireTiles}种{result.bestDiscard.ukeire}张</span>
+                       <span className="font-mono font-black">{lang === 'zh'
+                         ? `${result.bestDiscard.ukeireTiles}种 · 未见${result.bestDiscard.ukeire}张`
+                         : `${result.bestDiscard.ukeireTiles} kinds · ${result.bestDiscard.ukeire} unseen`}</span>
                    </div>
                </div>
             </div>
@@ -91,8 +117,11 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose }) => {
               </h3>
               <p className="text-xs text-gray-600">
                 {lang === 'zh'
-                  ? '当前尚未摸入第14张，不能直接推荐弃牌。下列数字是未见张数而非摸牌概率；标「结构待牌」的是摸到后可完成牌型的牌（国标能否8番起和仍需核验）；其余只是改善向听。实际摸牌后再推荐打哪张。'
-                  : 'No 14th tile drawn: no discard decision yet. Numbers are unseen copies, not draw probabilities; "Shape wait" marks tiles that complete the hand structure (MCR still requires an 8-fan check); the rest only improve shanten. Re-analyze after drawing.'}
+                  ? '下列数字是未见张数。摸到第 14 张后再分析弃牌。'
+                  : 'Counts show unseen copies. Analyze discards after drawing the 14th tile.'}
+                {result.mode === GameMode.MCR && (lang === 'zh'
+                  ? '「结构待牌」只说明牌型能完成，还要核对 8 番起和条件。'
+                  : 'A shape wait still needs an 8-fan check.')}
               </p>
               {result.improvingDrawsNote && (
                 <p className="text-xs text-amber-800 bg-amber-50 p-2 rounded-lg">{result.improvingDrawsNote}</p>
@@ -122,7 +151,9 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose }) => {
              <div className="flex justify-between items-end px-1">
                  <h3 className="text-gray-400 text-xs font-black uppercase tracking-wider">{t.targetPatterns}</h3>
                  <span className="text-[10px] text-gray-400 font-bold uppercase">
-                   {result.mode === GameMode.Sichuan
+                   {!result.isWinning
+                     ? (lang === 'zh' ? '潜力参考，尚未计入' : 'Potential only, not yet scored')
+                     : result.mode === GameMode.Sichuan
                      ? (lang === 'zh' ? '单次和牌参考（非整局结算）' : 'Single win reference (not settlement)')
                      : t.totalFan}
                  </span>
@@ -144,7 +175,8 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose }) => {
                                 {idx + 1}
                             </div>
                             <div>
-                                <span className="font-bold text-[#1A237E] block leading-tight">{sug.name}</span>
+                                <span className="font-bold text-[#1A237E] block leading-tight">{sug.name}
+                                  {!result.isWinning && sug.name !== t.huaZhu && (lang === 'zh' ? ' · 潜力' : ' · potential')}</span>
                                 {/* Pattern Breakdown */}
                                 <div className="flex flex-wrap gap-1 mt-1">
                                     {sug.patternDetails.filter(detail => !/未记录|not recorded/i.test(detail)).map((detail, dIdx) => (
@@ -215,7 +247,7 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose }) => {
                          <TileUI tile={wait.tile} size="responsive" />
                       </div>
                       <div className="flex flex-col">
-                          <span className="text-[10px] text-gray-400 font-bold uppercase">{t.left}</span>
+                          <span className="text-[10px] text-gray-400 font-bold uppercase">{lang === 'zh' ? '未见' : 'Unseen'}</span>
                           <span className="text-[#1A237E] font-black text-lg">{wait.remaining}</span>
                       </div>
                     </div>

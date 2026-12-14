@@ -88,8 +88,9 @@ export const buildOverlayOutcome = (
     return pending(`${head}只得出 ${hand.length} 张手牌，未写入局面`);
   }
   const base: GameState = entry ?? {
-    mode, wallCount: 0, voidSuit: null, hand: [], melds: [], discards: [], winSource: 'unknown',
+    mode, wallCount: null, voidSuit: null, hand: [], melds: [], discards: [], winSource: 'unknown',
   };
+  // YOLO can be a fallback for a game frame. Only a new photo starts a fresh position.
   const candidate = planImportedState(base, mode, hand, { importMode: 'continue' });
   const errors = validateGameState(candidate, lang);
   if (errors.length) {

@@ -18,7 +18,8 @@ const AssistOverlaySettings = ({ mode, lang, onAdopt }: Props) => {
   const zh = lang === 'zh';
   const [status, setStatus] = useState<OverlayStatus | null>(null);
   const [note, setNote] = useState('');
-  const [outcome, setOutcome] = useState<OverlayFrameOutcome | null>(null);
+  const [lastFrame, setOutcome] = useState<OverlayFrameOutcome | null>(null);
+  const outcome = status?.running ? lastFrame : null;
   const [busy, setBusy] = useState(false);
   /** Editable copy of the last scan: the user fixes faces here, never in the recognized hand. */
   const [draft, setDraft] = useState<ScreenshotTile[]>([]);
@@ -50,6 +51,7 @@ const AssistOverlaySettings = ({ mode, lang, onAdopt }: Props) => {
     let frameHandle: { remove: () => Promise<void> } | null = null;
     let stateHandle: { remove: () => Promise<void> } | null = null;
     void onOverlayFrame(frame => {
+      setOutcome(null);
       setNote(zh
         ? `收到一帧 ${frame.width}×${frame.height}（${frame.elapsedMs} ms），正在识别…`
         : `Frame ${frame.width}×${frame.height} (${frame.elapsedMs} ms) received…`);
@@ -76,6 +78,7 @@ const AssistOverlaySettings = ({ mode, lang, onAdopt }: Props) => {
       return reason;
     };
     void onOverlayState(state => {
+      if (!state.running || state.reason === 'running') setOutcome(null);
       setNote(stateNote(state.running, state.reason));
       void refresh();
     }).then(handle => { if (disposed) void handle?.remove(); else stateHandle = handle; });

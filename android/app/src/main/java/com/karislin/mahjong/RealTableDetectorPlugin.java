@@ -112,7 +112,7 @@ public class RealTableDetectorPlugin extends Plugin {
         return union <= 0 ? 0 : intersection / union;
     }
 
-    private JSONArray infer(Bitmap source) throws Exception {
+    private JSONArray infer(Bitmap source, float minScore) throws Exception {
         final int imageSize = 640, width = source.getWidth(), height = source.getHeight();
         float scale = Math.min(imageSize / (float) width, imageSize / (float) height);
         int resizedW = Math.max(1, Math.round(width * scale));
@@ -153,7 +153,7 @@ public class RealTableDetectorPlugin extends Plugin {
         List<Detection> candidates = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             int bestClass = -1;
-            float best = 0.22f;
+            float best = minScore;
             for (int c = 0; c < 37; c++) {
                 float score = channelsFirst ? raw[c + 4][i] : raw[i][c + 4];
                 if (score > best) { best = score; bestClass = c; }
@@ -219,7 +219,9 @@ public class RealTableDetectorPlugin extends Plugin {
                     throw new IllegalArgumentException("Invalid or oversized image");
                 }
                 long start = SystemClock.elapsedRealtime();
-                JSONArray boxes = infer(photo);
+                // The photo editor can show faint boxes as unknowns for manual review.
+                // Never promote them to automatic game-overlay readings.
+                JSONArray boxes = infer(photo, call.getBoolean("reviewPhoto", false) ? 0.10f : 0.22f);
                 JSObject response = new JSObject();
                 response.put("detections", boxes);
                 response.put("width", photo.getWidth());

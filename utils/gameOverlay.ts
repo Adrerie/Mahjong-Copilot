@@ -95,15 +95,23 @@ export const stopOverlay = async (): Promise<OverlayStatus> => {
   }
 };
 
+let lastPanel: OverlayText | null = null;
+
 /** Returns false when no overlay is running, so callers never assume the text was shown. */
 export const pushOverlayText = async (text: OverlayText): Promise<boolean> => {
   if (overlayUnavailableReason()) return false;
   try {
     await bridge.setText(text);
+    lastPanel = text;
     return true;
   } catch {
     return false;
   }
+};
+
+/** Undoing a photo must not hide a newer game frame. */
+export const dismissOverlayText = (text: OverlayText) => {
+  if (text === lastPanel) void pushOverlayText({ collapsed: '', expanded: '', warning: '' });
 };
 
 export const onOverlayFrame = async (

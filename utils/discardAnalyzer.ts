@@ -70,7 +70,8 @@ export const calculateBestDiscard = (
     }
     
     // 计算打出后的向听数
-    const newShanten = calculateShanten(newHand, melds, mode);
+    const playable = mode === GameMode.Sichuan ? newHand.filter(t => t.suit !== voidSuit) : newHand;
+    const newShanten = calculateShanten(playable, melds, mode);
     
     // 计算进张 (有效牌)
     // 进张是指摸到后能减少向听数的牌
@@ -88,7 +89,7 @@ export const calculateBestDiscard = (
       // 模拟摸到这张牌
       const incoming = indexToTile(i);
       if (mode === GameMode.Sichuan && incoming.suit === voidSuit) continue;
-      const testHand = [...newHand, incoming];
+      const testHand = [...playable, incoming];
       const shantenAfter = calculateShanten(testHand, melds, mode);
       
       // 如果向听数减少了，这是有效牌
@@ -101,7 +102,7 @@ export const calculateBestDiscard = (
     // 如果是听牌，计算待牌列表
     let waitCount = 0;
     let waitingTiles: Tile[] = [];
-    if (newShanten === 0) {
+    if (newShanten === 0 && playable.length === newHand.length) {
       waitingTiles = calculateWaitingTiles(newHand, melds, mode, voidSuit).filter(t => usedCounts[tileToIndex(t)] < 4);
       waitCount = waitingTiles.length;
     }

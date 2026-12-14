@@ -15,9 +15,12 @@
  */
 import assert from 'node:assert/strict';
 import { GameMode, GameState, KongKind, MCRContext, Meld, Suit, Tile, WinSource } from '../types';
-import { formatOverlayAnalysis } from '../utils/overlayFormatter';
+import { formatOverlayAnalysis, formatPhotoPanel } from '../utils/overlayFormatter';
 import { buildOverlayOutcome, overlayTextForOutcome, tilesFromScreenshot } from '../utils/overlayController';
-import { handKeysFromDetections } from '../utils/realTableDetector';
+import { handKeysFromDetections, keyFromModelLabel, tableCandidates } from '../utils/realTableDetector';
+import { frontRow, FACE_WIDTH, FACE_HEIGHT, rectifyFace, turnCorners, printedMark, restoreDotFaces } from '../utils/realTableFaces';
+import { faceInk, addTableSamples, matchTableFace } from '../utils/realTableReferences';
+import { photoKey, readInCell, samePhotoMatch } from '../utils/realTablePhoto';
 import { createTile, INITIAL_WALL_MCR, INITIAL_WALL_SICHUAN, TEXT } from '../constants';
 import {
   analyzeGame,
@@ -113,8 +116,8 @@ test('国标截图导入：固定13+摸入位、有限模板可信匹配及未�
   assert.equal(classifyGlyph(reviewedUnknownFace, { z7: [reviewedUnknownFace] }).key, 'z7', '本地人工确认模板应被复用');
   // 一份示例中的13张+右侧单独摸入牌：不会以13张误触发弃牌建议。
   const screenHand: Tile[] = [
-    ...tiles('1358898', Suit.Man), ...tiles('2', Suit.Sou),
-    ...tiles('1146', Suit.Pin), createTile(Suit.Zihai, 1), createTile(Suit.Zihai, 4),
+    ...tiles('135889', Suit.Man), ...tiles('3', Suit.Sou),
+    ...tiles('1147', Suit.Pin), createTile(Suit.Zihai, 1), createTile(Suit.Zihai, 4), createTile(Suit.Man, 8),
   ];
   assert.equal(screenHand.length, 14);
   const input = state(screenHand);
@@ -224,6 +227,13 @@ test('国标和四川：13张提示进张、14张推荐打哪张，维持模式�
   assert.ok(needsVoid.improvingDraws?.every(x => x.tile.suit !== Suit.Man), '定缺花色绝不作为进张方向');
   assert.ok(needsVoid.improvingDraws?.some(x => x.tile.suit === Suit.Pin), '仍有定缺牌时也给出非定缺进张方向');
   assert.ok(needsVoid.improvingDrawsNote?.includes('定缺'), '需说明进张按去除定缺后的牌形计算');
+  const photoWithVoid = analyzeGame(sichuan([...tiles('5544', Suit.Man), ...tiles('87752', Suit.Sou),
+    ...tiles('9933', Suit.Pin)], Suit.Man), 'zh');
+  assert.ok(photoWithVoid.improvingDraws?.length);
+  assert.ok(photoWithVoid.improvingDraws.every(draw => draw.shantenAfter < photoWithVoid.shanten));
+  const photoPanel = formatPhotoPanel(photoWithVoid, GameMode.Sichuan, 'zh', 0);
+  assert.match(photoPanel.collapsed, /先打完定缺/);
+  assert.doesNotMatch(photoPanel.expanded, /国标|花猪·潜力/);
 });
 test('13张已听牌：待牌标记 completesHand 并排最前，未听牌时不冒充待牌', () => {
   // 111m222m333m444m5m 是五面听：2m/3m/4m/5m/6m 都能构成4副+将。
@@ -257,6 +267,9 @@ test('国标：结构已和但8番待核时显示续打备选，不代替8番核
   const r = analyzeGame(state(hand), 'zh');
   assert.equal(r.isWinning, true);
   assert.equal(r.contextPending, true);
+  const panel = formatPhotoPanel(r, GameMode.MCR, 'zh', 0);
+  assert.match(panel.collapsed, /结构成牌.*\n8番起和待核/);
+  assert.doesNotMatch(panel.collapsed, /可以和牌/);
   assert.ok(r.bestDiscard, '结构已和但无法确认起和时需保留继续打的建议：'+JSON.stringify({suggestions:r.suggestions.map(x=>x.patternDetails),warnings:r.warnings}));
   assert.ok(r.warnings.some(w => w.includes('8番未确认')));
 });
@@ -887,7 +900,7 @@ test('全带幺要求每副面子和将牌都含幺九或字牌，且在同一�
   // 123789m + 111p + 999s + 11z：全带幺4 + 双暗刻2 + 幺九刻2 + 老少副1 = 9
   const outside = [...tiles('123789', Suit.Man), ...tiles('111', Suit.Pin), ...tiles('999', Suit.Sou), ...tiles('11', Suit.Zihai)];
   assert.equal(checkWinning(countsToArray(countTiles(outside)), 0), true);
-  const api = calculateMCRTotalFan(outside, []);
+  const api = calculateMCRTotalFan(outside, [], 'unknown', { winningTile: outside[0] });
   assert.ok(mcrPatternIds(outside).includes('quanDaiYao'));
   assert.equal(api.totalFan, 9);
 
@@ -1003,7 +1016,7 @@ test('高价值番种：大三元与三色三同顺都要识别且不重复计�
   assert.ok(!bigIds.includes('jianKe'));
   assert.ok(!bigIds.includes('shuangJianKe'));
   assert.ok(!bigIds.includes('xiaoSanYuan'));
-  assert.equal(calculateMCRTotalFan(bigThree, []).totalFan, 113);
+  assert.equal(calculateMCRTotalFan(bigThree, [], 'unknown', { winningTile: bigThree[9] }).totalFan, 113);
 
   // 234m234p234s + 567m + 55s：三色三同顺8 + 断幺2 + 平和2 + 连六1 = 13，合法达到起和线
   const tripleChow = [...tiles('234', Suit.Man), ...tiles('234', Suit.Pin), ...tiles('234', Suit.Sou), ...tiles('567', Suit.Man), ...tiles('55', Suit.Sou)];
@@ -1035,10 +1048,11 @@ test('全求人：明杠也算求人，暗杠或未记录杠类型不算', () =>
 });
 
 test('高番不计规则：清幺九/字一色/绿一色/双箭刻按参考口径过滤', () => {
-  // 清幺九 64 + 四暗刻 64 = 128，全带幺/碰碰和/幺九刻/无字不再计
+  // 和牌张为将，清幺九 64 + 四暗刻 64 + 单钓将 1，全带幺/碰碰和/幺九刻/无字不再计
   const allTerminals = [...tiles('111999', Suit.Man), ...tiles('111999', Suit.Pin), ...tiles('11', Suit.Sou)];
-  const terminalsApi = calculateMCRTotalFan(allTerminals, []);
-  assert.equal(terminalsApi.totalFan, 128);
+  const terminalsApi = calculateMCRTotalFan(allTerminals, [], 'unknown', { winningTile: allTerminals.at(-1) });
+  assert.ok(terminalsApi.patterns.some(p => p.id === 'danDiaoJiang'));
+  assert.equal(terminalsApi.totalFan, 129);
   for (const id of ['quanDaiYao', 'pengPengHu', 'yaoJiuKe', 'wuZi']) {
     assert.ok(!terminalsApi.patterns.some(p => p.id === id), `清幺九不得再计 ${id}`);
   }
@@ -1050,10 +1064,10 @@ test('高番不计规则：清幺九/字一色/绿一色/双箭刻按参考口�
 
   // 绿一色不计混一色与缺一门，但仍计清一色：88 + 四暗刻64 + 清一色24 + 一色三节高24 + 碰碰和6 + 断幺2
   const allGreen = [...tiles('222333444666', Suit.Sou), ...tiles('88', Suit.Sou)];
-  assert.equal(mcrFan(allGreen, []), 208);
+  assert.equal(mcrFan(allGreen, [], 'unknown', { winningTile: allGreen.at(-1) }), 208);
   // 双箭刻不计箭刻：6 + 双暗刻2 + 幺九刻2 + 缺一门1 + 连六1
   const twoDragons = [...tiles('555666', Suit.Zihai), ...tiles('123456', Suit.Man), ...tiles('22', Suit.Sou)];
-  assert.equal(mcrFan(twoDragons, []), 12);
+  assert.equal(mcrFan(twoDragons, [], 'unknown', { winningTile: twoDragons[6] }), 12);
   // 全带五/全双刻不计无字
   const allFives = [...tiles('555', Suit.Man), ...tiles('456', Suit.Pin), ...tiles('345', Suit.Sou), ...tiles('567', Suit.Sou), ...tiles('55', Suit.Pin)];
   const fivesApi = calculateMCRTotalFan(allFives, []);
@@ -1158,6 +1172,24 @@ test('国标和牌上下文：门风/圈风刻、和牌张听型、末张与绝�
   assert.ok(validated(pairWait, [], 'claim', { afterKong: true }).includes('qiangGangHu'));
   assert.ok(!validated(pairWait, [], 'unknown', { afterKong: true }).some(id => id === 'gangShangKaiHua' || id === 'qiangGangHu'));
   assert.ok(!validated(pairWait, [], 'selfDraw', {}).includes('gangShangKaiHua'));
+});
+
+test('实拍四刻一将，和牌来源和和牌张不明时不能直接确认四暗刻', () => {
+  const hand = [...tiles('111', Suit.Man), ...tiles('555', Suit.Sou), ...tiles('99944', Suit.Pin), ...tiles('111', Suit.Zihai)];
+  const unknown = calculateMCRTotalFan(hand, []);
+  assert.equal(unknown.confirmedFan, 25);
+  assert.ok(unknown.patterns.some(p => p.id === 'sanAnKe'));
+  assert.ok(!unknown.patterns.some(p => p.id === 'siAnKe'));
+  assert.ok(!mcrPatternIds(hand, [], 'claim').includes('siAnKe'));
+  assert.ok(!mcrPatternIds(hand, [], 'unknown', { winningTile: hand[0] }).includes('siAnKe'));
+  assert.ok(mcrPatternIds(hand, [], 'claim', { winningTile: hand[9] }).includes('siAnKe'));
+  assert.ok(mcrPatternIds(hand, [], 'selfDraw').includes('siAnKe'));
+
+  const outside = [...tiles('123789', Suit.Man), ...tiles('111', Suit.Pin), ...tiles('999', Suit.Sou), ...tiles('11', Suit.Zihai)];
+  assert.equal(calculateMCRTotalFan(outside, []).eligibility, 'unverified');
+  const fixedChow = [chi('123', Suit.Man)];
+  const mixed = [...tiles('11155', Suit.Man), ...tiles('789', Suit.Sou), ...tiles('999', Suit.Pin)];
+  assert.ok(!mcrPatternIds(mixed, fixedChow, 'claim', { winningTile: mixed[0] }).includes('shuangAnKe'));
 });
 
 test('新增上下文不虚报待牌与暗刻，牌河参与API校验', () => {
@@ -1407,6 +1439,145 @@ test('模型识牌：只取最下面一排手牌，牌河与重复框不入牌',
   assert.deepEqual(keys.slice(0, 9), ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']);
   assert.deepEqual(keys.slice(9), ['p1', 'p2', 'p3', 'p4']);
   assert.ok(!keys.includes('s5'), '牌河不得混入手牌');
+  const normalized = [...handRow, ...riverRow, duplicate].map(b =>
+    ({ ...b, x1: b.x1/1600, x2: b.x2/1600, y1: b.y1/1100, y2: b.y2/1100 }));
+  assert.deepEqual(handKeysFromDetections(normalized), keys, 'Android 原生返回相对坐标');
+  const conflict = { ...normalized[5], label: '7m', confidence: .86 };
+  assert.deepEqual(handKeysFromDetections([...normalized, conflict]), [], '同一位置两个相近读数需要核对');
+  normalized[5].label = '0s';
+  assert.deepEqual(handKeysFromDetections(normalized), [], '未知牌位不能悄悄丢弃');
+});
+
+test('实拍试选沿斜排留住未知牌位，合并不同牌名的重复框，不拿旁排凑数', () => {
+  const row = Array.from({ length: 12 }, (_, i) => ({
+    x1: .03+i*.069, x2: .10+i*.069, y1: .35+i*.026, y2: .43+i*.026,
+    label: i === 4 ? '0p' : '3p', confidence: .78,
+  }));
+  const boxes = tableCandidates([...row, { ...row[1], x1: .1, label: '2p', confidence: .75 },
+    { ...row[0], x1: .042, x2: .088, y1: .363, y2: .417, confidence: .44 },
+    { ...row[2], y1: .79, y2: .88, label: '8m' }]);
+  assert.equal(boxes.length, 13);
+  const front = frontRow(boxes);
+  assert.equal(front.length, 12);
+  assert.equal(front[1].alternative?.label, '2p');
+  assert.equal(photoKey(front[1], null), null);
+  assert.equal(photoKey(front[1], 's8'), null);
+  assert.equal(photoKey(front[4], null), null);
+  assert.equal(photoKey(front[4], 'p4'), null, '红五类别不可按印纹强制映射');
+  const [large] = tableCandidates([row[0], { ...row[0], label: '1m', y2: .387, confidence: .76 }]);
+  assert.equal(large.alternative, undefined, '上半块不是整张牌的次选');
+  assert.equal(keyFromModelLabel('9z'), null);
+  const weak = { ...front[0], label: '4m', confidence: .23 };
+  assert.equal(photoKey(weak, null), null);
+  assert.equal(photoKey(weak, 's8'), 's8');
+  const reread = { ...row[0], x1: .02, x2: .10, y1: .02, y2: .15, label: '6m' };
+  assert.equal(photoKey(weak, null, readInCell([reread], 0)), 'm6');
+  assert.equal(readInCell([reread], 1), undefined);
+  assert.equal(readInCell([reread, { ...reread, label: '5m', confidence: .75 }], 0), undefined);
+});
+
+test('实拍印纹区分一万与二万、白板与无字牌背', () => {
+  const data = new Uint8ClampedArray(FACE_WIDTH*FACE_HEIGHT*4).fill(245);
+  const stroke = (x: number, y: number, w: number, h: number, rgb: number[]) => {
+    for (let j = y; j < y+h; j++) for (let i = x; i < x+w; i++) data.set(rgb, (j*FACE_WIDTH+i)*4);
+  };
+  assert.equal(printedMark(data, '4s'), null);
+  stroke(6, 7, 36, 3, [0, 20, 80]);
+  stroke(6, 54, 36, 3, [0, 20, 80]);
+  stroke(6, 7, 3, 50, [0, 20, 80]);
+  stroke(39, 7, 3, 50, [0, 20, 80]);
+  assert.equal(printedMark(data, '4s'), 'z5');
+  stroke(20, 28, 6, 6, [0, 20, 80]);
+  assert.notEqual(printedMark(data, '4s'), 'z5');
+  data.fill(245);
+  stroke(12, 35, 20, 11, [170, 20, 20]);
+  stroke(11, 17, 25, 3, [30, 30, 30]);
+  assert.equal(printedMark(data, '8m'), 'm1');
+  stroke(14, 11, 20, 2, [30, 30, 30]);
+  assert.notEqual(printedMark(data, '8m'), 'm1');
+  data.fill(245);
+  stroke(12, 35, 20, 11, [170, 20, 20]);
+  for (let x = 14; x < 36; x++) stroke(x, 11 + Math.abs(x-24), 1, 3, [30, 30, 30]);
+  assert.notEqual(printedMark(data, '8m'), 'm1');
+  data.fill(245);
+  for (const x of [7, 35]) for (const y of [6, 25, 44]) stroke(x, y, 6, 14, [32, 100, 58]);
+  stroke(20, 25, 6, 14, [170, 20, 20]);
+  assert.notEqual(printedMark(data, '5s'), 's9');
+  for (const y of [6, 44]) stroke(20, y, 6, 14, [170, 20, 20]);
+  assert.equal(printedMark(data, '5s'), 's9');
+});
+
+test('实拍四筒的上下半框需有四处印纹才能还原，缺少下半幅时不扩框', () => {
+  const width = FACE_WIDTH, height = 2*FACE_HEIGHT;
+  const data = new Uint8ClampedArray(width*height*4).fill(245);
+  const above = { x1: 0, x2: 1, y1: 0, y2: .5, confidence: .8, label: '1m' };
+  const top = { ...above, y1: .5, y2: .76, confidence: .23, label: '3p' };
+  const bottom = { ...top, y1: .76, y2: 1 };
+  const faces = () => restoreDotFaces({ width, height, data }, [above, top, bottom]);
+  const dots = (y: number) => {
+    for (const x of [9, 28]) for (let j = y; j < y+12; j++) {
+      data.fill(20, (width*j+x)*4, (width*j+x+12)*4);
+    }
+  };
+  dots(76);
+  assert.equal(faces().length, 3);
+  dots(105);
+  assert.equal(faces().length, 2);
+  assert.equal(faces()[1].y2, 1);
+});
+
+test('实拍四点裁切保持方向，空白不入库，倒转匹配和不同牌组互不干扰', () => {
+  const w = FACE_WIDTH, h = FACE_HEIGHT;
+  const data = new Uint8ClampedArray(w*h*4).fill(245);
+  assert.equal(faceInk(data), '');
+  assert.equal(printedMark(data, '8s'), null);
+  for (let y = 4; y < 24; y++) for (let x = 6; x < 22; x++) {
+    data.fill(10, (y*w+x)*4, (y*w+x)*4+3);
+  }
+  const img = { width: w, height: h, data };
+  const corners: Parameters<typeof rectifyFace>[1] = [[0, 0], [w-2, 2], [w-1, h-1], [2, h-3]];
+  const faces = [corners, turnCorners(corners), turnCorners(turnCorners(corners))]
+    .map(q => rectifyFace(img, q));
+  assert.ok(faces[0][(10*w+10)*4] < 50 && faces[1][(10*w+36)*4] < 50);
+  const [ink, other, inverted] = faces.map(faceInk);
+  const set = addTableSamples([], [{ key: 'm4', ink }, { key: 's8', ink: other }]);
+  const match = matchTableFace(inverted, set);
+  assert.equal(match?.key, 'm4');
+  assert.ok(match.margin > 0);
+  assert.equal(matchTableFace(ink, []), null);
+  assert.equal(matchTableFace(ink, [{ key: 's2', ink }])?.margin, null);
+  const updated = addTableSamples(set, [{ key: 's3', ink }]);
+  assert.equal(matchTableFace(ink, updated)?.key, 's3');
+  assert.equal(matchTableFace(ink, set)?.key, 'm4');
+  const raw = { label: '7m', x1: 0, x2: 1, y1: 0, y2: 1, confidence: .62 };
+  const close = { ...raw, alternative: { ...raw, label: '4m', confidence: .60 } };
+  assert.equal(samePhotoMatch(close, ink, set), null, '同图只有一个相似牌面');
+  const twins = [...set, { key: 'm4', ink: inverted }];
+  assert.equal(samePhotoMatch(close, ink, twins)?.key, 'm4');
+  assert.equal(samePhotoMatch(raw, ink, twins), null, '同图复核不新增类别');
+  assert.equal(samePhotoMatch(close, ink, [...twins, { key: 'm7', ink }]), null, '两种牌都相似时仍待核对');
+});
+
+test('实拍只计核对的牌河，未知牌墙可保存和恢复，悬浮文案区分进张与起和', () => {
+  const hand = [...tiles('123456789', Suit.Man), ...tiles('5551', Suit.Pin)];
+  const old = state(hand, [], { wallCount: 0, winSource: 'claim', discards: tiles('111', Suit.Pin) });
+  const photo = planImportedState(old, GameMode.MCR, hand, { fromPhoto: true, visibleRiver: tiles('1', Suit.Pin) });
+  assert.equal(photo.wallCount, null);
+  assert.equal(photo.winSource, 'unknown');
+  assert.equal(decodeEntryState(encodeEntryState(photo), GameMode.MCR)?.wallCount, null);
+  const result = analyzeGame(photo, 'zh');
+  assert.equal(result.waitingTiles.find(w => w.tile.suit === Suit.Pin && w.tile.value === 1)?.remaining, 2);
+  const panel = formatPhotoPanel(result, GameMode.MCR, 'zh', 1);
+  assert.match(panel.expanded, /已核对牌河 1 张/);
+  assert.doesNotMatch(panel.expanded, /建议：打|牌墙已空|牌墙将尽|%/);
+  const frame = buildOverlayOutcome(old, GameMode.MCR, hand, 'zh', 'model');
+  assert.equal(frame.state?.discards.length, 3, '悬浮游戏帧即使回退到 YOLO，仍属原牌局');
+  assert.equal(frame.state?.wallCount, 0);
+  assert.doesNotMatch(frame.panel.collapsed, /实拍/);
+  const winner = analyzeGame(state(tiles('11223344556677', Suit.Man)), 'zh');
+  assert.match(formatPhotoPanel(winner, GameMode.MCR, 'zh', 0).collapsed, /结构成牌.*\n已达8番起和线/);
+  assert.doesNotMatch(formatPhotoPanel(winner, GameMode.MCR, 'zh', 0).expanded, /可以和牌/);
+  assert.doesNotMatch(formatOverlayAnalysis({ ...winner, mcrEligibility: 'unmet' }, GameMode.MCR, 'zh').headline, /可以和牌/);
 });
 
 test('悬浮识牌：14 个牌位有一张未知，或 13 张之间有空位，先确认再分析', () => {
