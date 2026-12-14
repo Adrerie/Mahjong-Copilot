@@ -79,7 +79,7 @@ export const planImportedState = (
   entry: GameState,
   mode: GameMode,
   hand: Tile[],
-  options: { importMode?: 'replace' | 'continue'; fromPhoto?: boolean; visibleRiver?: Tile[]; confirmedDiscard?: Tile | null } = {},
+  options: { importMode?: 'replace' | 'continue'; fromPhoto?: boolean; keepMelds?: boolean; visibleRiver?: Tile[]; confirmedDiscard?: Tile | null } = {},
 ): GameState => {
   const { importMode = 'replace', visibleRiver, confirmedDiscard } = options;
   const voidSuit = mode === GameMode.Sichuan ? entry.voidSuit : null;
@@ -97,7 +97,10 @@ export const planImportedState = (
       : { ...entry, hand, discards, voidSuit };
   }
   const fresh = emptyEntryState(mode);
-  if (options.fromPhoto) fresh.wallCount = null;
+  if (options.fromPhoto) {
+    fresh.wallCount = null;
+    if (options.keepMelds) fresh.melds = entry.melds;
+  }
   return { ...fresh, hand, discards: visibleRiver ?? [], voidSuit };
 };
 

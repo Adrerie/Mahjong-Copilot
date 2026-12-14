@@ -46,6 +46,12 @@ SOFTWARE.
 - 不商业化、完整开源时，可走开源许可路线而非购买商业许可，但发布包含该模型的 APK 时仍需履行对应源码/许可告知义务。
 - 本仓库原代码继续保留 GPL-3.0。GNU AGPLv3 第13条允许与 GPLv3 组合，在组合分发时仍须满足对应部分的适用许可义务；不能简单宣称全体仅受 MIT 约束。
 
+## AR Mahjong 42 类本地实验
+
+本地 Debug 实验使用 [LYiHub 的 AR-Mahjong-Assistant-preview](https://github.com/LYiHub/AR-Mahjong-Assistant-preview) 的 [YOLOv8 权重](https://github.com/LYiHub/AR-Mahjong-Assistant-preview/blob/main/server/models/yolo/weights.onnx)，取自 [alanfeiyuchang 的 majiang_calculator 移植版](https://github.com/alanfeiyuchang/majiang_calculator#credits)。感谢两位作者。项目复用现有 ONNX Runtime，只增加 42 类牌名映射和实拍核对逻辑。
+
+移植仓库的 Credits 说明权重仅供个人使用，并要求分发前联系原作者取得许可。没有取得公开再分发许可。本仓库与 CI 发布物不包含这份权重，公开构建仍使用上方的 Mahjong-YOLO Nano。
+
 ## Android 运行时：ONNX Runtime
 
 - 运行时：https://github.com/microsoft/onnxruntime

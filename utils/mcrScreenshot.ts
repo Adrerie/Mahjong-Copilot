@@ -10,6 +10,8 @@ export interface ScreenshotTile {
   index: number;
   key: string | null;
   suggested: string | null;
+  /** Nearest distinct labels for manual review. Never substitutes for key. */
+  candidates?: string[];
   distance: number | null;
   preview: string;
   /** Local quantized descriptor retained only after user explicitly verifies the imported hand. */
@@ -90,18 +92,21 @@ export const classifyGlyph = (
   glyph: string,
   verified: Record<string, string[]> = {},
   references: Record<string, string[]> = REFERENCE_GLYPHS,
-): { key: string | null; distance: number | null } => {
+): { key: string | null; distance: number | null; candidates: string[] } => {
+  if (!validGlyph(glyph)) return { key: null, distance: null, candidates: [] };
   const keys = new Set([...Object.keys(references), ...Object.keys(verified)]);
   const matches = [...keys].map(key => ({
     key,
     distance: Math.min(...[...(references[key] ?? []), ...(verified[key] ?? [])]
       .filter(validGlyph).map(e => glyphDistance(glyph, e))),
   }))
+    .filter(match => Number.isFinite(match.distance))
     .sort((a, b) => a.distance - b.distance);
   const best = matches[0], second = matches[1];
+  const candidates = matches.slice(0, 2).map(match => match.key);
   // Reject unseen designs / incomplete tiles; no guesses on out-of-distribution images.
   return best && best.distance <= 0.42 && (!second || second.distance - best.distance >= 0.15)
-    ? best : { key: null, distance: Number.isFinite(best?.distance) ? best.distance : null };
+    ? { ...best, candidates } : { key: null, distance: best?.distance ?? null, candidates };
 };
 
 const isPale = (data: Uint8ClampedArray, x: number, y: number, width: number): boolean => {
@@ -125,7 +130,7 @@ export const isScreenshotRatio = (width: number, height: number): boolean =>
   width >= 1000 && height >= 600 && Math.abs(width / height - 1.6) < 0.04;
 
 /** Screen/file snapshot -> 13 baseline hand slots + optional separated 14th tile. */
-export const recognizeMcrScreenshot = async (file: File | ImageBitmap): Promise<ScreenshotTile[]> => {
+export const recognizeMcrScreenshot = async (file: File | ImageBitmap | HTMLCanvasElement): Promise<ScreenshotTile[]> => {
   const bitmap = file instanceof File ? await createImageBitmap(file) : file;
   try {
     if (!isScreenshotRatio(bitmap.width, bitmap.height)) {
@@ -168,10 +173,10 @@ export const recognizeMcrScreenshot = async (file: File | ImageBitmap): Promise<
       tctx.clearRect(0, 0, thumb.width, thumb.height);
       tctx.drawImage(canvas, x - 59, top - 6, 118, 175, 0, 0, thumb.width, thumb.height);
       results.push({ index, key: guess.key, suggested: guess.key, distance: guess.distance,
-        preview: thumb.toDataURL('image/jpeg', .78), glyph });
+        preview: thumb.toDataURL('image/jpeg', .78), glyph, candidates: guess.candidates });
     }
     return results;
   } finally {
-    if (bitmap !== file) bitmap.close();
+    if (bitmap !== file && 'close' in bitmap) bitmap.close();
   }
 };

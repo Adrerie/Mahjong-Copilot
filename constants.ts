@@ -22,7 +22,7 @@ export const TEXT = {
   en: {
     mcr: 'Chinese Official',
     sichuan: 'Sichuan Blood',
-    mcrDesc: 'National Standard • 81 Fan',
+    mcrDesc: 'Competition rules • 8 fan minimum',
     sichuanDesc: 'Blood Battle • Void Suit',
     wallTiles: 'Wall',
     voidSuit: 'Void',
@@ -177,7 +177,7 @@ export const TEXT = {
   zh: {
     mcr: '国标麻将',
     sichuan: '四川血战',
-    mcrDesc: '81番 • 竞技标准',
+    mcrDesc: '竞技规则 • 8 番起和',
     sichuanDesc: '血战到底 • 缺一门',
     wallTiles: '牌墙',
     voidSuit: '定缺',

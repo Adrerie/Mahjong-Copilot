@@ -18,7 +18,10 @@ export function frontRow<T extends RawDetection>(boxes: T[]): T[] {
   for (const a of sorted) {
     for (const b of sorted) {
       const dx = cx(b) - cx(a), dy = cy(b) - cy(a);
-      if (dx < width(a) * .55 || dx > width(a) * 1.65 || Math.abs(dy) > height(a) * .75) continue;
+      // Two neighbours may be slightly staggered. Use farther tiles to
+      // estimate the slope too, but only join adjacent faces below.
+      if (dx < width(a) * .55 || dx > width(a) * 14 ||
+          Math.abs(dy) > height(a) * Math.min(2, .75 * Math.max(1, dx / width(a)))) continue;
       const line = sorted.filter(c =>
         height(c) > height(a) * .6 && height(c) < height(a) * 1.6 &&
         width(c) > width(a) * .52 && width(c) < width(a) * 1.8 &&
@@ -43,6 +46,39 @@ export function frontRow<T extends RawDetection>(boxes: T[]): T[] {
 
 const clamp = (v: number, max: number) => Math.max(0, Math.min(max, v));
 const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+
+/** Keep fragments between the two ends in the crop pass even if the 14-slot shortcut skipped them. */
+export function rowForCrops<T extends RawDetection>(boxes: T[], row: T[]): T[] {
+  if (row.length < 13 || !row.some(b => b.confidence < .55)) return row;
+  const first = row[0], last = row[row.length-1];
+  const slope = (cy(last)-cy(first))/(cx(last)-cx(first));
+  return boxes.filter(b => row.includes(b) || (cx(b) > cx(first) && cx(b) < cx(last) &&
+    Math.abs(cy(b)-cy(first)-slope*(cx(b)-cx(first))) < .32*height(b)))
+    .sort((a,b) => cx(a)-cx(b));
+}
+
+/** A second detection spanning two complete neighbours must not erase either of them. */
+export function fitsOneFace(parts: RawDetection[], row: RawDetection[]): boolean {
+  // Splits also shorten the apparent spacing. Use the width of the other faces for scale.
+  const typical = median(row.map(width));
+  const span = Math.max(...parts.map(b => b.x2))-Math.min(...parts.map(b => b.x1));
+  return span < 1.5*typical && parts.every(b => width(b) < typical && width(b)*1.35 <= span);
+}
+
+/** Adjacent one-dot tiles sometimes share a single two-dot box. A landscape
+ * tile alone is never evidence of a pair. Look for a matching pitch beside it. */
+export function possibleDotPair<T extends RawDetection>(image: Pick<PhotoPixels, 'width' | 'height'>, boxes: T[]) {
+  for (const box of boxes) {
+    const w = width(box), h = height(box);
+    if (box.label !== '2p' || !box.topClasses?.some(c => c.label === '1p') ||
+        w * image.width < 1.6 * h * image.height) continue;
+    if (boxes.some(b => b !== box && Math.abs(cx(b)-cx(box)) < .5*w && Math.abs(cy(b)-cy(box)) < .4*h)) continue;
+    const neighbour = boxes.find(b => b.label === '1p' && b.confidence >= .65 &&
+      Math.abs(2*width(b)-w) < .2*w && Math.abs(height(b)-h) < .2*h &&
+      Math.abs(cy(b)-cy(box)) < .2*h && Math.abs(Math.abs(cx(b)-cx(box)) - .75*w) < .1*w);
+    if (neighbour) return [box, neighbour] as const;
+  }
+}
 
 /**
  * A touching row has a measurable pitch, even when the detector's bounding rectangles overlap.
@@ -101,6 +137,13 @@ export function faceCorners(image: PhotoPixels, box: RawDetection, row: RawDetec
 
 export const turnCorners = ([a, b, c, d]: Quad): Quad => [d, a, b, c];
 
+/** Include a third row of strokes if the detector only enclosed two. */
+export function extendFace(quad: Quad): Quad {
+  const extend = ([x, y]: Point, [u, v]: Point): Point => [x+(x-u)/3, y+(y-v)/3];
+  const [a, b, c, d] = quad;
+  return [extend(a, d), extend(b, c), extend(c, b), extend(d, a)];
+}
+
 /** A close-up four of dots can produce two wide detections, one per pair of pips.
  * Use the tile immediately above for scale, and require the actual ink in both
  * halves. A second box or an empty space alone never supplies the missing half. */
@@ -143,11 +186,39 @@ function fourPips(pixels: Uint8ClampedArray) {
     cols.subarray(6, 19).some(n => n > 18) && cols.subarray(29, 42).some(n => n > 18);
 }
 
+const redInkAt = (pixels: Uint8ClampedArray, i: number) =>
+  pixels[i]-pixels[i+1] > 35 && pixels[i]-pixels[i+2] > 25;
+
+/** Four and six bamboo share the two outer columns. Only four has a wide
+ * unprinted lane down the middle of both halves of the upright face. */
+export function hasFourBambooMark(pixels: Uint8ClampedArray) {
+  for (const top of [5, 37]) {
+    const ink = new Uint8Array(FACE_WIDTH);
+    for (let y = top; y < top+22; y++) for (let x = 6; x < 42; x++) {
+      const i = 4*(y*FACE_WIDTH+x);
+      if (pixels[i] + 2*pixels[i+1] + pixels[i+2] < 720) ink[x]++;
+    }
+    if (ink.subarray(21, 27).some(n => n > 4) ||
+        ink.subarray(6, 20).filter(n => n > 10).length < 4 ||
+        ink.subarray(28, 42).filter(n => n > 10).length < 4) return false;
+  }
+  return true;
+}
+
+/** Only used to settle competing six/seven bamboo readings. Accept either orientation. */
+export function hasSevenBambooMark(pixels: Uint8ClampedArray) {
+  const bands = [0, 0, 0];
+  for (let y = 0; y < FACE_HEIGHT; y++) for (let x = 14; x < 34; x++) {
+    if (redInkAt(pixels, (y*FACE_WIDTH+x)*4)) bands[Math.floor(3*y/FACE_HEIGHT)]++;
+  }
+  return Math.max(bands[0], bands[2]) >= 40 && Math.min(bands[0], bands[2]) + bands[1] < 10;
+}
+
 /** Distinct printed marks on a rectified physical face. These are deliberately
  * narrow cues, not a replacement for the detector's 34-class vocabulary. */
 export function printedMark(pixels: Uint8ClampedArray, label: string): string | null {
   const w = FACE_WIDTH;
-  const red = (i: number) => pixels[i]-pixels[i+1] > 35 && pixels[i]-pixels[i+2] > 25;
+  const red = (i: number) => redInkAt(pixels, i);
   if (/^[1-9]p$/.test(label) && fourPips(pixels)) return 'p4';
   if (label === '5s' || label === '9s') {
     // Five bamboo has only one red stick in the centre. On a nine the

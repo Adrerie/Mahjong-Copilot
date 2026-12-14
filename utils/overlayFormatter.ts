@@ -101,20 +101,34 @@ export const formatOverlayAnalysis = (
     }
   } else if (result.status === 'ready' || result.status === 'deadWait') {
     headline = result.status === 'deadWait'
-      ? (zh ? '结构听牌（死叫）' : 'Structural wait (dead)')
-      : (zh ? '结构听牌' : 'Structural wait');
-    summary = (zh ? '待牌：' : 'Waits: ') + tileList(result.waitingTiles.map(item => item.tile), 5);
-    if (mode === GameMode.MCR && !result.isWinning) {
-      detailLines.push(zh ? '国标：8番资格仍需核对' : 'MCR: 8-fan eligibility still needs checking');
+      ? (zh ? '等的牌都已见完' : 'No copies of these waits remain')
+      : (zh ? '已听牌' : 'Ready');
+    const live = result.waitingTiles.filter(w => w.remaining > 0);
+    const meets = live.some(w => w.mcr?.claim.eligibility === 'met' || w.mcr?.selfDraw.eligibility === 'met');
+    if (live.length && mode === GameMode.MCR && !meets) {
+      headline = zh ? '听牌，先核对 8 番' : 'Check the 8-fan minimum';
     }
+    summary = live.length ? (zh ? '等 ' : 'Waits: ') + tileList(live.map(item => item.tile), 5) : '';
     route = routeLabel(result, mode, lang);
   } else if (result.bestDiscard && !result.improvingDraws) {
     headline = (zh ? '建议：打 ' : 'Discard: ') + overlayTileText(result.bestDiscard.tile);
-    const shantenText = result.shanten === null ? '' : `${result.shanten}${zh ? '向听' : '-shanten'}`;
+    const after = result.bestDiscard.shantenAfter ?? result.shanten;
+    const shantenText = after == null ? '' : zh ? (after === 0 ? '听牌' : `差${after}步听牌`) : `${after}-shanten`;
     summary = zh
-      ? `${shantenText} · ${result.bestDiscard.ukeireTiles}种${result.bestDiscard.ukeire}张进张`
+      ? (result.bestDiscard.ukeire ? `${shantenText} · ${result.bestDiscard.ukeireTiles}种未见${result.bestDiscard.ukeire}张` : '没有未见的进张')
       : `${shantenText} · ${result.bestDiscard.ukeireTiles} kinds / ${result.bestDiscard.ukeire} tiles`;
+    const live = result.waitingTiles.filter(w => w.remaining > 0);
+    if (after === 0 && live.length) {
+      const unconfirmed = mode === GameMode.MCR && !live.some(w =>
+        w.mcr?.claim.eligibility === 'met' || w.mcr?.selfDraw.eligibility === 'met');
+      summary = (zh ? '等 ' : 'Waits: ') + tileList(live.map(w => w.tile), 4)
+        + (unconfirmed ? (zh ? ' · 8番待核' : ' · check 8 fan') : '');
+    }
     detailLines.push((zh ? '原因：' : 'Why: ') + result.bestDiscard.reason);
+    const alt = result.alternativeDiscard;
+    if (alt) detailLines.push(zh
+      ? `备选打${overlayTileText(alt.tile)} · ${alt.ukeireTiles}种${alt.ukeire}张 · ${alt.reason}`
+      : `Alternative ${overlayTileText(alt.tile)} · ${alt.ukeireTiles} kinds / ${alt.ukeire} tiles · ${alt.reason}`);
     route = routeLabel(result, mode, lang);
   } else {
     // 13 tiles (or a draw turn without a legal discard set): show draws, never a discard.
@@ -124,11 +138,11 @@ export const formatOverlayAnalysis = (
     const improvingTiles = improving.filter(item => !item.completesHand).map(item => item.tile);
     headline = result.shanten === null
       ? (zh ? '13张：牌型待补' : '13 tiles: shape incomplete')
-      : `${result.shanten}${zh ? '向听' : '-shanten'}`;
+      : (zh ? `还差 ${result.shanten} 步听牌` : `${result.shanten}-shanten`);
     if (waitTiles.length) {
       summary = (zh ? '待牌：' : 'Waits: ') + tileList(waitTiles, 5);
     } else if (improvingTiles.length) {
-      summary = (zh ? '进张：' : 'Draws: ') + tileList(improvingTiles, 4);
+      summary = (zh ? '留意 ' : 'Draws: ') + tileList(improvingTiles, 4);
     } else if (result.status === 'notReady') {
       summary = zh ? '暂无可改善进张' : 'No improving draw found';
     }
@@ -139,6 +153,22 @@ export const formatOverlayAnalysis = (
     route = routeLabel(result, mode, lang);
   }
 
+  if (mode === GameMode.MCR && result.waitingTiles.length && !result.isWinning) {
+    const format = (f: { confirmedFan: number; eligibility: string }) =>
+      `${f.confirmedFan}${zh ? '番' : ' fan'}${f.eligibility === 'met' ? '✓'
+        : f.eligibility === 'unverified' ? (zh ? '待核' : '?') : (zh ? '不足' : ' <8')}`;
+    for (const { tile, mcr, remaining } of result.waitingTiles) {
+      const name = overlayTileText(tile);
+      if (!remaining) detailLines.push(name + (zh ? ' 已见完' : ' exhausted'));
+      else if (mcr) detailLines.push(zh
+        ? `${name} · 未见${remaining}张 · 自摸${format(mcr.selfDraw)} / 点和${format(mcr.claim)}`
+        : `${name} · ${remaining} unseen · draw ${format(mcr.selfDraw)} / claim ${format(mcr.claim)}`);
+    }
+  }
+  if (mode === GameMode.Sichuan && result.improvingDrawsNote) {
+    headline = zh ? '先打完定缺花色' : 'Clear your void suit first';
+    if (route === headline) route = '';
+  }
   if (warning) detailLines.push((zh ? '警告：' : 'Warning: ') + warning);
 
   return { headline, summary, patternLine, route, detailLines, warning };
@@ -146,8 +176,8 @@ export const formatOverlayAnalysis = (
 
 /** Native panel text: collapsed stays short, expanded carries the explanation. */
 export const renderOverlayPanel = (view: OverlayView): OverlayPanelText => {
-  const collapsed = [view.headline, view.summary, view.route].filter(Boolean).join('\n');
-  const expanded = [view.headline, view.summary, view.patternLine, ...view.detailLines]
+  const collapsed = [view.headline, view.summary].filter(Boolean).join('\n');
+  const expanded = [view.headline, view.summary, view.patternLine, view.route, ...view.detailLines]
     .filter(Boolean)
     .join('\n');
   return { collapsed, expanded, warning: view.warning };
@@ -162,7 +192,6 @@ export const formatPhotoPanel = (
   if (result.isWinning) {
     view.headline = zh ? '结构成牌' : 'Winning shape';
     view.route = zh ? '和牌张与来源待核对' : 'Check winning tile and source';
-    view.detailLines.unshift(view.route);
   }
   view.headline = (zh ? '实拍 · ' : 'Photo · ') + view.headline;
   const observation = zh ? `已核对牌河 ${riverCount} 张，牌墙和摸打历史未知。`
@@ -174,7 +203,6 @@ export const formatPhotoPanel = (
       view.headline = (zh ? '实拍 · 若轮到你，打 ' : 'Photo · If your turn, discard ') +
         overlayTileText(result.bestDiscard.tile);
     }
-    view.route = [view.route, limit].filter(Boolean).join('\n');
     view.detailLines.push(limit);
   }
   return { ...renderOverlayPanel(view), observation };

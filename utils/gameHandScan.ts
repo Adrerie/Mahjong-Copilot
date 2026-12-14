@@ -71,12 +71,18 @@ export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: nu
 
   // Above the printed symbols, neighbouring faces have an even strip of ivory with dark seams.
   // A raised tile can interrupt this strip, so use the median of whole-width runs.
-  const upperRow = y0 + Math.floor(bandHeight * 0.06);
   const strip = new Uint8Array(width);
-  for (let x = 0; x < width; x++) strip[x] = paleAt(data, x, upperRow, width) ? 1 : 0;
-  const wholeFaces = runs(strip, Math.max(1, Math.round(bandHeight * 0.4)))
-    .map(([left, right]) => right - left + 1)
-    .filter(w => w <= bandHeight * 0.9).sort((a, b) => a - b);
+  const wholeFaces: number[] = [];
+  const upperRow = y0 + Math.floor(bandHeight * 0.06);
+  const radius = Math.min(3, Math.floor(bandHeight * 0.02));
+  for (let y = upperRow - radius; y <= upperRow + radius; y++) {
+    for (let x = 0; x < width; x++) strip[x] = paleAt(data, x, y, width) ? 1 : 0;
+    for (const [left, right] of runs(strip, Math.max(1, Math.round(bandHeight * 0.4)))) {
+      const w = right - left + 1;
+      if (w <= bandHeight * 0.9) wholeFaces.push(w);
+    }
+  }
+  wholeFaces.sort((a, b) => a - b);
   if (!wholeFaces.length) throw new Error('手牌牌面边界不清，请在牌桌稳定后重试');
   const tileWidth = wholeFaces[Math.floor(wholeFaces.length / 2)];
 
@@ -115,11 +121,12 @@ export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: nu
 
 /** A full tile-sized hole inside the touching row while a separate drawn tile is visible. */
 export const findInteriorHandGap = (slots: HandSlot[]): number | null => {
-  if (slots.length !== 13) return null;
-  const last = slots[12];
-  const drawStep = (last.center - slots[11].center) / last.width;
+  if (![13, 10, 7, 4].includes(slots.length)) return null;
+  const end = slots.length - 1;
+  const last = slots[end];
+  const drawStep = (last.center - slots[end - 1].center) / last.width;
   if (drawStep < 1.18 || drawStep > 1.7) return null;
-  for (let i = 1; i < 12; i++) {
+  for (let i = 1; i < end; i++) {
     const step = (slots[i].center - slots[i - 1].center) / slots[i].width;
     if (step > 1.7 && step < 2.4) return i;
   }
@@ -131,16 +138,52 @@ export interface GameHandScan {
   gapIndex: number | null;
 }
 
-export const recognizeGameHand = async (file: File | ImageBitmap): Promise<GameHandScan> => {
-  const bitmap = file instanceof File ? await createImageBitmap(file) : file;
+/** Count consecutive near-black lines from a screen edge. Stop at visible content. */
+const blackMargin = (data: Uint8ClampedArray, start: number, step: number,
+  length: number, inward: number, limit: number): number => {
+  for (let depth = 0; depth < limit; depth++) {
+    let noise = 0;
+    for (let n = 0, i = 4 * (start + depth * inward); n < length; n++, i += 4 * step) {
+      const peak = Math.max(data[i], data[i + 1], data[i + 2]);
+      if (peak > 40 || (peak > 18 && ++noise > length * 0.01)) return depth;
+    }
+  }
+  return limit;
+};
+
+export interface PreparedGameFrame {
+  canvas: HTMLCanvasElement;
+  pixels: ImageData;
+}
+
+export const prepareGameFrame = (bitmap: ImageBitmap): PreparedGameFrame => {
+  const canvas = document.createElement('canvas');
+  const w = canvas.width = SCAN_WIDTH;
+  const h = canvas.height = Math.max(1, Math.round(w * bitmap.height / bitmap.width));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('无法读取截图像素');
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  const pixels = ctx.getImageData(0, 0, w, h);
+  const left = blackMargin(pixels.data, 0, w, h, 1, w / 2);
+  const right = blackMargin(pixels.data, w - 1, w, h, -1, w / 2);
+  const top = blackMargin(pixels.data, 0, 1, w, w, h / 2);
+  const bottom = blackMargin(pixels.data, w * (h - 1), 1, w, -w, h / 2);
+  const width = w - left - right, height = h - top - bottom;
+  // Only remove measured bars when the remaining area matches the game layout.
+  // A different aspect ratio without bars is still valid input for the dynamic scan.
+  if (Math.max(left, right, top, bottom) < 3 || width <= 0 || height <= 0 ||
+      Math.abs(width - 1.6 * height) > 6) return { canvas, pixels };
+  canvas.height = Math.round(w / 1.6);
+  const sx = bitmap.width / w, sy = bitmap.height / h;
+  ctx.drawImage(bitmap, left * sx, top * sy, width * sx, height * sy, 0, 0, w, canvas.height);
+  return { canvas, pixels: ctx.getImageData(0, 0, w, canvas.height) };
+};
+
+export const recognizeGameHand = async (file: File | ImageBitmap | PreparedGameFrame): Promise<GameHandScan> => {
+  const bitmap = 'canvas' in file ? file : file instanceof File ? await createImageBitmap(file) : file;
   try {
-    const canvas = document.createElement('canvas');
-    canvas.width = SCAN_WIDTH;
-    canvas.height = Math.max(1, Math.round(SCAN_WIDTH * bitmap.height / bitmap.width));
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) throw new Error('无法读取截图像素');
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const frame = 'canvas' in bitmap ? bitmap : prepareGameFrame(bitmap);
+    const { canvas, pixels: { data: pixels } } = frame;
     const geometry = scanHandSlots(pixels, canvas.width, canvas.height);
     const verified = loadVerifiedGameGlyphs();
     const thumb = document.createElement('canvas');
@@ -153,10 +196,10 @@ export const recognizeGameHand = async (file: File | ImageBitmap): Promise<GameH
       tctx.drawImage(canvas, slot.center - Math.floor(slot.width / 2), slot.top,
         slot.width, slot.height, 0, 0, thumb.width, thumb.height);
       return { index, key: face.key, suggested: face.key, distance: face.distance,
-        glyph: face.glyph, preview: thumb.toDataURL('image/jpeg', .78) };
+        glyph: face.glyph, candidates: face.candidates, preview: thumb.toDataURL('image/jpeg', .78) };
     });
     return { slots, gapIndex: findInteriorHandGap(geometry) };
   } finally {
-    if (bitmap !== file) bitmap.close();
+    if (bitmap !== file && 'close' in bitmap) bitmap.close();
   }
 };

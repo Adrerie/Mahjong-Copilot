@@ -76,23 +76,43 @@ const gameGlyph = (pixels: Uint8ClampedArray, stride: number, slot: FaceBounds, 
 export const readGameTileFace = (
   pixels: Uint8ClampedArray, stride: number, slot: FaceBounds, verified: Record<string, string[]>,
 ) => {
-  const readAt = (offset: number) => {
-    const glyph = gameGlyph(pixels, stride, slot, offset);
+  const readAt = (offset: number, dy = 0, dh = 0) => {
+    const bounds = dy || dh ? { ...slot, top: slot.top + dy, height: slot.height + dh } : slot;
+    const glyph = gameGlyph(pixels, stride, bounds, offset);
     return { glyph, ...classifyGlyph(glyph, verified, GAME_FACES) };
   };
   const center = readAt(0);
   if (center.key || !center.glyph) return center;
 
-  // A seam in a touching row can move the estimated center by one or two pixels.
-  // Search that small range with the same rejection thresholds; disagreeing labels stay unknown.
+  // Resampling can also move the top edge. Try the original horizontal offsets
+  // first, then small vertical corrections only when none is accepted.
   let best = center;
   const radius = Math.min(2, Math.round(slot.width * .02));
-  for (let offset = -radius; offset <= radius; offset++) {
-    if (offset === 0) continue;
-    const match = readAt(offset);
-    if (!match.key) continue;
-    if (best.key && best.key !== match.key) return center;
-    if (!best.key || (match.distance ?? Infinity) < (best.distance ?? Infinity)) best = match;
+  for (let dy = 0; dy <= radius; dy++) {
+    if (dy === 1 && best.key) break;
+    for (const y of dy ? [-dy, dy] : [0]) {
+      for (let offset = -radius; offset <= radius; offset++) {
+        if (!offset && !y) continue;
+        const match = readAt(offset, y);
+        if (!match.key) continue;
+        if (best.key && best.key !== match.key) {
+          return { ...center, candidates: [best.key, match.key] };
+        }
+        if (!best.key || (match.distance ?? Infinity) < (best.distance ?? Infinity)) best = match;
+      }
+    }
+  }
+  // A one-pixel change in the bottom edge changes several of the 16 row
+  // boundaries at once. Translation alone cannot compensate for that.
+  if (!best.key) {
+    for (const dh of [-1, 1]) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const match = readAt(dx, 0, dh);
+        if (!match.key) continue;
+        if (best.key && best.key !== match.key) return { ...center, candidates: [best.key, match.key] };
+        if (!best.key || match.distance! < best.distance!) best = match;
+      }
+    }
   }
   return best;
 };

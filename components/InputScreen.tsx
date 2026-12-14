@@ -91,9 +91,10 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
   const [showKeyboard, setShowKeyboard] = useState(false);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [photoRiverCount, setPhotoRiverCount] = useState<number | null>(null);
-  const publishedPhoto = useRef<OverlayText | null>(null);
+  const publishedPanel = useRef<OverlayText | null>(null);
 
   const t = TEXT[lang];
+  const zh = lang === 'zh';
   const { hand, melds, discards, wallCount, voidSuit } = entry;
 
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -118,17 +119,17 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
 
   // --- Handlers ---
 
-  const dismissPhoto = () => {
+  const dismissAnalysis = () => {
     setPhotoRiverCount(null);
-    if (publishedPhoto.current) {
-      dismissOverlayText(publishedPhoto.current);
-      publishedPhoto.current = null;
+    if (publishedPanel.current) {
+      dismissOverlayText(publishedPanel.current);
+      publishedPanel.current = null;
     }
   };
 
   /** 唯一写入口：保留最近一次有效局面的一个快照，供一步撤销。 */
   const commit = (next: GameState) => {
-    dismissPhoto();
+    dismissAnalysis();
     setUndoEntry(entry);
     // 和牌张随暗手失效；其余上下文保持不变
     setEntry(withConsistentContext(next));
@@ -180,7 +181,7 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
 
   const handleUndo = () => {
     if (!undoEntry) return;
-    dismissPhoto();
+    dismissAnalysis();
     setEntry(undoEntry);
     setUndoEntry(null);
     setEntryError(null);
@@ -204,27 +205,27 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
     setTextInput('');
   };
 
-  const handleScreenshotHand = (hand: Tile[], importMode: 'replace' | 'continue', confirmedDiscard?: string) => {
+  const handleScreenshotHand = (hand: Tile[], importMode: 'replace' | 'continue', confirmedDiscard?: string, visibleRiver?: Tile[]) => {
     // Only verified snapshots update state; a single frame cannot supply a play timeline.
     const oldDiscard = confirmedDiscard && importMode === 'continue'
       ? entry.hand.find(t => `${t.suit}${t.value}` === confirmedDiscard)
       : undefined;
-    const candidate = planImportedState(entry, mode, hand, { importMode, confirmedDiscard: oldDiscard });
+    const candidate = planImportedState(entry, mode, hand, { importMode, confirmedDiscard: oldDiscard, visibleRiver });
     const errors = validateGameState(candidate, lang);
     if (errors.length) {
       setEntryError({ zh: errors[0], en: errors[0] });
-      return false;
+      return errors[0];
     }
     commit(candidate);
     setTextInput('');
     setShowKeyboard(false);
     setAnalysis(analyzeGame(candidate, lang));
-    return true;
+    return null;
   };
 
-  const handleRealTable = (hand: Tile[], visibleRiver: Tile[]): string | null => {
+  const handleRealTable = (hand: Tile[], visibleRiver: Tile[], keepMelds: boolean): string | null => {
     // A still photo supplies only selected hand and visible tiles.
-    const candidate = planImportedState(entry, mode, hand, { visibleRiver, fromPhoto: true });
+    const candidate = planImportedState(entry, mode, hand, { visibleRiver, fromPhoto: true, keepMelds });
     const errors = validateGameState(candidate, lang);
     if (errors.length) {
       setEntryError({ zh: errors[0], en: errors[0] });
@@ -246,44 +247,101 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
   return (
     <div className={`mc-screen flex flex-col bg-gradient-to-b ${THEME.bgGradient}`}>
 
-      {/* 1. Header */}
-      <div className="mc-header bg-white border-b-2 border-blue-100 z-10 pb-3 shadow-sm shrink-0">
-        <div className="flex items-center justify-between mb-2">
-          <button onClick={onBack} aria-label={t.back} className="w-8 h-8 flex items-center justify-center bg-gray-100 rounded-full hover:bg-gray-200">
-             <span className="text-xl">←</span>
-          </button>
-
-          <div className="flex gap-2">
-             <button onClick={() => setLang('en')} aria-pressed={lang === 'en'} className={`text-xs font-bold px-2 py-1 rounded ${lang === 'en' ? 'bg-[#1A237E] text-white' : 'text-gray-400'}`}>EN</button>
-             <button onClick={() => setLang('zh')} aria-pressed={lang === 'zh'} className={`text-xs font-bold px-2 py-1 rounded ${lang === 'zh' ? 'bg-[#1A237E] text-white' : 'text-gray-400'}`}>中文</button>
-          </div>
-        </div>
-
-        <div className="flex justify-between items-end">
-            <div>
-                <h1 className="text-[#1A237E] font-black text-2xl leading-none">{t[mode === GameMode.MCR ? 'mcr' : 'sichuan']}</h1>
-            </div>
-            <div className="flex items-center gap-2">
+      <div className="mc-header bg-white border-b border-blue-100 z-10 pb-2 shadow-sm shrink-0">
+        <div className="mx-auto max-w-[1200px] flex items-center gap-2">
+          <button onClick={onBack} aria-label={t.back} className="w-10 h-10 text-xl flex items-center justify-center bg-blue-50 text-[#1A237E] rounded-full">←</button>
+          <h1 className="text-[#1A237E] font-black text-lg sm:text-xl leading-none">{t[mode === GameMode.MCR ? 'mcr' : 'sichuan']}</h1>
+          <button onClick={() => setLang(zh ? 'en' : 'zh')} className="ml-auto text-xs min-h-10 font-bold px-2 rounded-lg text-slate-600 hover:bg-blue-50">{zh ? 'EN' : '中文'}</button>
+            <div className="flex items-center gap-1">
                 <button
                     onClick={handleUndo}
                     disabled={!undoEntry}
                     title={undoEntry ? undefined : t.undoEmpty}
-                    className="text-xs font-bold text-[#1A237E] bg-blue-50 px-3 py-1.5 rounded-lg hover:bg-blue-100 disabled:opacity-40 disabled:hover:bg-blue-50 transition-colors"
+                    className="text-xs font-bold text-[#1A237E] bg-blue-50 px-2 min-h-10 rounded-lg hover:bg-blue-100 disabled:opacity-40 disabled:hover:bg-blue-50 transition-colors"
                 >
-                    {t.undo} ↩︎
+                    {t.undo}
                 </button>
-                <button onClick={handleReset} className="text-xs font-bold text-red-500 bg-red-50 px-3 py-1.5 rounded-lg hover:bg-red-100 transition-colors">
-                    {t.reset} 🗑️
+                <button onClick={handleReset} className="text-xs font-bold text-red-500 bg-red-50 px-2 min-h-10 rounded-lg hover:bg-red-100 transition-colors">
+                    {t.reset}
                 </button>
             </div>
         </div>
+            {mode === GameMode.Sichuan && (
+                <div className="flex items-center justify-between gap-3 mt-2 rounded-xl bg-blue-50 px-3 py-1.5">
+                    <p className="text-sm text-[#1A237E] font-bold">{zh ? (voidSuit ? '本局定缺' : '先选定缺') : t.voidSuit}</p>
+                    <div className="flex gap-1">
+                        {[Suit.Man, Suit.Sou, Suit.Pin].map(s => (
+                            <button key={s} onClick={() => commit({ ...entry, voidSuit: s === voidSuit ? null : s })} aria-pressed={voidSuit === s} aria-label={`${t.voidSuit} ${SUIT_LABELS[lang][s]}`} className={`w-12 h-10 rounded-lg font-bold text-sm transition-all border-2 ${voidSuit === s ? 'bg-[#FF006E] border-[#FF006E] text-white shadow-neu-sm' : 'bg-white border-gray-200 text-gray-400'}`}>
+                                {SUIT_LABELS[lang][s]}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
 
-        {/* Stats */}
-        <div className="flex items-center gap-4 mt-4 bg-blue-50 p-2 rounded-xl">
+        {/* 录入失败原因：固定在顶部，避免键盘展开时被滚动带走 */}
+        {entryError && (
+            <div role="alert" className="mt-3 flex items-start gap-2 bg-red-50 border-2 border-red-200 rounded-xl px-3 py-2">
+                <span className="flex-1 text-sm font-bold text-red-600 leading-snug">{entryError[lang]}</span>
+                <button onClick={() => setEntryError(null)} aria-label={t.dismiss} className="shrink-0 w-5 h-5 rounded-full bg-white text-red-500 font-bold leading-none flex items-center justify-center border border-red-200">&times;</button>
+            </div>
+        )}
+      </div>
+
+      {/* 2. Scrollable Canvas：窄屏单列，平板/桌面（≥1000px）分两栏，不再整屏拉成一条 */}
+      <div ref={canvasRef} className={`mc-canvas flex-1 overflow-y-auto no-scrollbar transition-[padding] duration-300 ${showKeyboard ? 'mc-canvas--keyboard' : ''}`}>
+        <div className="mc-canvas-inner">
+        <div className="mc-column">
+
+        <div className="grid grid-cols-2 gap-3 items-stretch">
+          <McrScreenshotImport mode={mode} lang={lang} currentHand={hand} meldCount={melds.length} onApply={handleScreenshotHand} />
+          <RealTableImport lang={lang} meldCount={melds.length} onApply={handleRealTable} />
+        </div>
+
+        <AssistOverlaySettings
+          mode={mode}
+          lang={lang}
+          entry={entry}
+          onAdopt={outcome => {
+            if (!outcome.state) return;
+            commit(outcome.state);
+            publishedPanel.current = outcome.panel ?? null;
+            setAnalysis(outcome.result ?? analyzeGame(outcome.state, lang));
+          }}
+        />
+
+        <details className="bg-white rounded-2xl border border-blue-100 shadow-sm px-4">
+          <summary className="py-3 cursor-pointer text-sm font-bold text-[#1A237E]">{zh ? '输入牌谱文字' : t.textEntry}</summary>
+          <div className="pb-3">
+            <p className="text-xs text-slate-600 mb-2">{t.textEntryHint}</p>
+            <div className="flex gap-2">
+                <input
+                    value={textInput}
+                    onChange={(e) => setTextInput(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') handleApplyText(); }}
+                    placeholder={t.textEntryPlaceholder}
+                    aria-label={t.textEntry}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="flex-1 min-w-0 font-mono text-sm bg-blue-50/60 border-2 border-blue-100 rounded-xl px-3 py-2 outline-none focus:border-[#1A237E] focus:bg-white transition-colors"
+                />
+                <button type="button" onClick={handleApplyText} className="shrink-0 bg-[#1A237E] text-white font-bold text-sm px-4 py-2 rounded-xl border-2 border-black shadow-neu-sm active:scale-95 transition-transform">
+                    {t.apply}
+                </button>
+            </div>
+          </div>
+        </details>
+        <details className="bg-white rounded-2xl border border-blue-100 shadow-sm px-4">
+          <summary className="py-3 cursor-pointer text-sm font-bold text-[#1A237E]">
+            {zh ? (mode === GameMode.MCR ? '牌墙、风位与和牌方式' : '牌墙与和牌方式') : 'Wall and scoring details'}
+          </summary>
+          <div className="pb-3 space-y-3">
+        <div className="flex items-center gap-2 flex-wrap bg-blue-50 p-2 rounded-xl">
             <div className="flex-1">
                 <p className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">{t.wallTiles}</p>
                 <div className="flex items-center gap-2">
-                    <button onClick={() => commit({ ...entry, wallCount: clampWall(mode, wallCount - 1) })} disabled={wallCount === null || wallCount <= 0} aria-label={`${t.wallTiles} -1`} className="w-6 h-6 bg-white rounded shadow text-[#1A237E] font-bold disabled:opacity-40">-</button>
+                    <button onClick={() => commit({ ...entry, wallCount: clampWall(mode, wallCount - 1) })} disabled={wallCount === null || wallCount <= 0} aria-label={`${t.wallTiles} -1`} className="w-8 h-9 bg-white rounded shadow text-[#1A237E] font-bold disabled:opacity-40">-</button>
                     <input
                         type="number"
                         inputMode="numeric"
@@ -295,7 +353,7 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
                         onChange={(e) => commit({ ...entry, wallCount: e.target.value === '' ? null : clampWall(mode, Number(e.target.value)) })}
                         className="w-14 text-center font-mono text-xl font-bold text-[#1A237E] bg-transparent outline-none border-b border-transparent focus:border-[#1A237E] focus:bg-white/50 rounded px-1 transition-all no-spinner"
                     />
-                    <button onClick={() => commit({ ...entry, wallCount: clampWall(mode, wallCount + 1) })} disabled={wallCount === null || wallCount >= wallLimit(mode)} aria-label={`${t.wallTiles} +1`} className="w-6 h-6 bg-white rounded shadow text-[#1A237E] font-bold disabled:opacity-40">+</button>
+                    <button onClick={() => commit({ ...entry, wallCount: clampWall(mode, wallCount + 1) })} disabled={wallCount === null || wallCount >= wallLimit(mode)} aria-label={`${t.wallTiles} +1`} className="w-8 h-9 bg-white rounded shadow text-[#1A237E] font-bold disabled:opacity-40">+</button>
                 </div>
             </div>
             {mode === GameMode.MCR && (
@@ -325,74 +383,7 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
                     </div>
                 </div>
             )}
-            {mode === GameMode.Sichuan && (
-                <div className="flex flex-col items-end">
-                    <p className="text-[10px] text-gray-500 font-bold uppercase tracking-wider mb-1">{t.voidSuit}</p>
-                    <div className="flex gap-1">
-                        {[Suit.Man, Suit.Sou, Suit.Pin].map(s => (
-                            <button key={s} onClick={() => commit({ ...entry, voidSuit: s === voidSuit ? null : s })} aria-pressed={voidSuit === s} aria-label={`${t.voidSuit} ${SUIT_LABELS[lang][s]}`} className={`w-8 h-8 rounded-lg font-bold text-sm transition-all border-2 ${voidSuit === s ? 'bg-[#FF006E] border-[#FF006E] text-white shadow-neu-sm' : 'bg-white border-gray-200 text-gray-400'}`}>
-                                {SUIT_LABELS[lang][s]}
-                            </button>
-                        ))}
-                    </div>
-                </div>
-            )}
         </div>
-
-        {/* 录入失败原因：固定在顶部，避免键盘展开时被滚动带走 */}
-        {entryError && (
-            <div role="alert" className="mt-3 flex items-start gap-2 bg-red-50 border-2 border-red-200 rounded-xl px-3 py-2">
-                <span className="flex-1 text-sm font-bold text-red-600 leading-snug">{entryError[lang]}</span>
-                <button onClick={() => setEntryError(null)} aria-label={t.dismiss} className="shrink-0 w-5 h-5 rounded-full bg-white text-red-500 font-bold leading-none flex items-center justify-center border border-red-200">&times;</button>
-            </div>
-        )}
-      </div>
-
-      {/* 2. Scrollable Canvas：窄屏单列，平板/桌面（≥1000px）分两栏，不再整屏拉成一条 */}
-      <div ref={canvasRef} className={`mc-canvas flex-1 overflow-y-auto no-scrollbar transition-[padding] duration-300 ${showKeyboard ? 'mc-canvas--keyboard' : ''}`}>
-        <div className="mc-canvas-inner">
-        <div className="mc-column">
-
-        {/* === TEXT ENTRY === */}
-        <div className="bg-white rounded-2xl border-2 border-blue-100 shadow-sm p-3">
-            <div className="flex items-center gap-2 mb-1">
-                <span className="w-2 h-2 rounded-full bg-[#CCFF00] border border-black"></span>
-                <span className="text-xs font-black text-gray-500 uppercase tracking-wider">{t.textEntry}</span>
-            </div>
-            <p className="text-[10px] text-gray-400 font-bold mb-2">{t.textEntryHint}</p>
-            <div className="flex gap-2">
-                <input
-                    value={textInput}
-                    onChange={(e) => setTextInput(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') handleApplyText(); }}
-                    placeholder={t.textEntryPlaceholder}
-                    aria-label={t.textEntry}
-                    autoComplete="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    className="flex-1 min-w-0 font-mono text-sm bg-blue-50/60 border-2 border-blue-100 rounded-xl px-3 py-2 outline-none focus:border-[#1A237E] focus:bg-white transition-colors"
-                />
-                <button type="button" onClick={handleApplyText} className="shrink-0 bg-[#1A237E] text-white font-bold text-sm px-4 py-2 rounded-xl border-2 border-black shadow-neu-sm active:scale-95 transition-transform">
-                    {t.apply}
-                </button>
-            </div>
-        </div>
-
-        {(mode === GameMode.MCR || mode === GameMode.Sichuan) && (
-          <McrScreenshotImport mode={mode} lang={lang} currentHand={hand} canContinue={melds.length === 0 && [13, 14].includes(hand.length)} onApply={handleScreenshotHand} />
-        )}
-        <RealTableImport lang={lang} onApply={handleRealTable} />
-
-        <AssistOverlaySettings
-          mode={mode}
-          lang={lang}
-          onAdopt={outcome => {
-            if (!outcome.state) return;
-            commit(outcome.state);
-            setAnalysis(analyzeGame(outcome.state, lang));
-          }}
-        />
-
         {/* === SICHUAN WIN CONTEXT === */}
         {mode === GameMode.Sichuan && (
           <div className="bg-white rounded-2xl border-2 border-blue-100 shadow-sm p-3 space-y-3">
@@ -444,7 +435,7 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
                 <div className="flex items-center gap-2 mb-2">
                     <span className="w-2 h-2 rounded-full bg-[#FF006E] border border-black"></span>
                     <span className="text-xs font-black text-gray-500 uppercase tracking-wider">{t.winContext}</span>
-                    <span className="text-[10px] text-gray-300 font-bold">{t.removeHint}</span>
+                    <span className="text-[10px] text-gray-300 font-bold">{hand.length ? t.removeHint : null}</span>
                 </div>
 
                 {/* 和牌张：点本卡片后从下方键盘选一张已在暗手里的牌 */}
@@ -516,6 +507,8 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
                 </div>
             </div>
         )}
+          </div>
+        </details>
         </div>
 
         <div className="mc-column">
@@ -528,13 +521,14 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
                 <div className="flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-[#1A237E]"></span>
                     <span className="text-xs font-black text-gray-500 uppercase tracking-wider">{t.handArea}</span>
-                    <span className="text-[10px] text-gray-300 font-bold">{t.removeHint}</span>
+                    {hand.length > 0 && <span className="text-xs text-slate-500">{t.removeHint}</span>}
                 </div>
                 <div className="flex items-center gap-1">
                      <span className={`font-mono text-sm font-bold ${totalTiles > 14 ? 'text-red-500' : 'text-[#1A237E]'}`}>
                         {totalTiles}
                      </span>
-                     <span className="text-xs text-gray-400 font-bold">/ 14</span>
+                     <span className="text-xs text-slate-500 font-bold">{zh && (totalTiles === 13 || totalTiles === 14)
+                       ? (totalTiles === 13 ? ' 张 · 等摸牌' : ' 张 · 可分析') : '/ 14'}</span>
                 </div>
             </div>
 
@@ -551,13 +545,15 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
                             ? 'bg-purple-50/50 border-purple-200'
                             : 'hover:bg-gray-50 border-gray-100'
                         }
-                        ${melds.length === 0 ? 'w-10' : 'min-w-fit max-w-[50%]'}
+                        ${melds.length === 0 ? 'w-14' : 'min-w-fit max-w-[50%]'}
                     `}
                 >
                      {/* Zone Label (only if empty or small) */}
                      {melds.length === 0 && (
                         <div className="absolute inset-0 flex items-center justify-center">
-                            <span className="text-[10px] font-black text-gray-300 uppercase rotate-90 whitespace-nowrap tracking-widest">{t.melds}</span>
+                            <button type="button" className="p-2 text-xs font-bold text-[#1A237E]">
+                              {zh ? (mode === GameMode.MCR ? '＋ 吃碰杠' : '＋ 碰杠') : '+ Meld'}
+                            </button>
                         </div>
                      )}
 
@@ -604,7 +600,9 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
                         ))}
                         {hand.length === 0 && (
                             <div className="w-full h-full flex items-center justify-center">
-                                <p className="text-gray-300 text-sm italic">{t.emptyHand}</p>
+                                <button type="button" className="min-h-12 rounded-xl bg-blue-50 px-4 text-sm font-bold text-[#1A237E]">
+                                  {zh ? '＋ 手动录牌' : '＋ Enter tiles'}
+                                </button>
                             </div>
                         )}
                     </div>
@@ -630,22 +628,26 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
                             onClick={() => removeTile(tile.id, 'discards')} />
                    </div>
                 ))}
-                {discards.length === 0 && (!showKeyboard || activeZone !== 'discards') && <p className="text-gray-300 text-sm italic">{t.emptyRiver}</p>}
+                {discards.length === 0 && (!showKeyboard || activeZone !== 'discards') && <span className="text-sm text-slate-500">{zh ? '点这里添加已打出的牌' : t.emptyRiver}</span>}
             </div>
         </div>
         </div>
         </div>
       </div>
 
-      {/* 3. Floating Action Button (Analysis) */}
-      <div className={`mc-fab fixed z-30 transition-all duration-300 ${showKeyboard ? 'opacity-0 pointer-events-none translate-y-10' : 'opacity-100 translate-y-0'}`}>
-            <button
-                onClick={handleAnalyze}
-                className="bg-[#CCFF00] text-black font-black text-lg px-8 py-4 rounded-full border-2 border-black shadow-neu hover:scale-105 active:scale-95 transition-all flex items-center gap-2"
-            >
-                <span>✨</span> {t.analyze}
+      {!showKeyboard && [13, 14].includes(totalTiles) && (
+        <div className="mc-action shrink-0 border-t border-blue-100 bg-white">
+          <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-3">
+            <span className="text-sm font-bold text-[#1A237E]">
+              {zh ? `手牌 ${hand.length} 张` : `${hand.length} in hand`}
+              {melds.length > 0 && (zh ? ` · ${melds.length} 副面子` : ` · ${melds.length} melds`)}
+            </span>
+            <button type="button" onClick={handleAnalyze} className="min-h-12 px-6 rounded-xl bg-[#CCFF00] border-2 border-black font-black text-black shadow-neu-sm active:scale-95">
+              {zh ? (totalTiles === 14 ? '看出牌建议' : '看进张和听牌') : t.analyze}
             </button>
-      </div>
+          </div>
+        </div>
+      )}
 
       {/* 4. Slide-up Keyboard */}
       <div ref={keyboardRef} className={`
@@ -711,7 +713,7 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
 
       <AnalysisResultModal result={analysis} lang={lang} onClose={() => setAnalysis(null)}
         photoPanel={analysis && photoRiverCount !== null ? formatPhotoPanel(analysis, mode, lang, photoRiverCount) : null}
-        onPhotoPublished={panel => { publishedPhoto.current = panel; }} />
+        onPhotoPublished={panel => { publishedPanel.current = panel; }} />
     </div>
   );
 };

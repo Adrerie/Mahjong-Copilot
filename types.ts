@@ -74,6 +74,11 @@ export interface FanSuggestion {
 
 export type AnalysisStatus = 'invalid' | 'incomplete' | 'notReady' | 'ready' | 'deadWait' | 'completeShapeScoreUnverified';
 
+interface WaitScore {
+  confirmedFan: number;
+  eligibility: 'met' | 'unmet' | 'unverified';
+}
+
 export interface AnalysisResult {
   status: AnalysisStatus;
   isWinning?: boolean;
@@ -87,13 +92,17 @@ export interface AnalysisResult {
     tile: Tile;
     remaining: number;
     probability: string;
+    /** 分别假设自摸、点和该牌，不继承上次和牌事件。 */
+    mcr?: { selfDraw: WaitScore; claim: WaitScore; missingContext: string[] };
   }[];
   bestDiscard?: {
     tile: Tile;
     reason: string;
     ukeire: number; // 进张数 (有效牌的数量)
     ukeireTiles: number; // 进张种类数 (有效牌的种类数量)
+    shantenAfter?: number;
   };
+  alternativeDiscard?: AnalysisResult['bestDiscard'];
   /** 13张时可改善牌型的候选摸入牌；不可将其误展示为现在就要打出的牌。 */
   improvingDraws?: {
     tile: Tile;

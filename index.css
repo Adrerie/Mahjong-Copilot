@@ -59,13 +59,14 @@ body {
 }
 
 .mc-header {
-  padding-top: calc(0.75rem + max(1rem, var(--safe-top)));
+  padding-top: calc(0.5rem + var(--safe-top));
   padding-inline: calc(1rem + var(--safe-left)) calc(1rem + var(--safe-right));
 }
 
 .mc-canvas {
   padding-inline: calc(1rem + var(--safe-left)) calc(1rem + var(--safe-right));
-  padding-bottom: calc(8rem + var(--safe-bottom));
+  padding-top: 1rem;
+  padding-bottom: calc(1.5rem + var(--safe-bottom));
 }
 .mc-canvas--keyboard {
   padding-bottom: calc(24rem + var(--safe-bottom));
@@ -73,6 +74,7 @@ body {
 
 .mc-canvas-inner {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   width: 100%;
   max-width: var(--content-max);
@@ -81,6 +83,7 @@ body {
 }
 .mc-column {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   align-content: start;
 }
@@ -97,9 +100,21 @@ body {
   background: rgb(15 23 42 / 55%);
 }
 
-.mc-fab {
-  bottom: calc(1.5rem + var(--safe-bottom));
-  right: calc(1.5rem + var(--safe-right));
+.mc-action {
+  padding: .6rem calc(1rem + var(--safe-right)) calc(.75rem + var(--safe-bottom)) calc(1rem + var(--safe-left));
+}
+.mc-btn {
+  min-height: 2.625rem;
+  padding: .5rem .8rem;
+  border: 1px solid #bfdbfe;
+  background: #fff;
+  border-radius: .75rem;
+  font-size: .875rem;
+  font-weight: 700;
+  color: #1a237e;
+}
+.mc-btn:disabled {
+  opacity: .5;
 }
 
 .mc-keyboard {

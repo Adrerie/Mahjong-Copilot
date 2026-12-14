@@ -4,9 +4,13 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
-export interface RawDetection {
+export interface DetectionClass {
   label: string;
   confidence: number;
+}
+
+export interface RawDetection extends DetectionClass {
+  topClasses?: DetectionClass[];
   x1: number;
   y1: number;
   x2: number;
@@ -21,7 +25,7 @@ export interface DetectorStatus {
 
 export interface DetectorBridge {
   status(): Promise<DetectorStatus>;
-  detect(input: { image: string; reviewPhoto?: boolean }): Promise<{ detections: RawDetection[]; elapsedMs: number }>;
+  detect(input: { image: string; reviewPhoto?: boolean }): Promise<{ detections: RawDetection[]; elapsedMs: number; classes?: number }>;
 }
 
 export const tableDetector = registerPlugin<DetectorBridge>('RealTableDetector');

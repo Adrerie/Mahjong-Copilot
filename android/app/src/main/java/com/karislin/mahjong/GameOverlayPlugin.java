@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 
 import androidx.activity.result.ActivityResult;
@@ -33,20 +35,38 @@ public class GameOverlayPlugin extends Plugin implements GameOverlayService.Fram
     }
 
     @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        GameOverlayService.setHostVisible(true);
+    }
+
+    @Override
+    protected void handleOnStop() {
+        GameOverlayService.setHostVisible(false);
+        super.handleOnStop();
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        GameOverlayService.pauseForReview();
         GameOverlayService.setFrameListener(null);
+        if (getActivity() != null && getActivity().isFinishing() && GameOverlayService.isRunning()) {
+            getContext().stopService(new Intent(getContext(), GameOverlayService.class));
+        }
         super.handleOnDestroy();
     }
 
     @Override
-    public void onFrame(String dataUrl, int width, int height, long elapsedMs) {
+    public void onFrame(String dataUrl, int width, int height, long elapsedMs, String frameId, boolean automatic) {
         JSObject payload = new JSObject();
+        payload.put("frameId", frameId);
+        payload.put("automatic", automatic);
         payload.put("image", dataUrl);
         payload.put("width", width);
         payload.put("height", height);
         payload.put("elapsedMs", elapsedMs);
-        // Retained so a backgrounded WebView still receives the frame when it resumes.
-        notifyListeners("frameCaptured", payload, true);
+        // Do not queue screenshots for delivery after the sharing session has ended.
+        notifyListeners("frameCaptured", payload, false);
     }
 
     @Override
@@ -154,16 +174,13 @@ public class GameOverlayPlugin extends Plugin implements GameOverlayService.Fram
 
     @PluginMethod
     public void setText(PluginCall call) {
-        if (!GameOverlayService.isRunning()) {
-            call.reject("Overlay service is not running");
-            return;
-        }
-        Intent service = new Intent(getContext(), GameOverlayService.class)
-            .setAction(GameOverlayService.ACTION_SET_TEXT)
-            .putExtra(GameOverlayService.EXTRA_COLLAPSED, call.getString("collapsed", ""))
-            .putExtra(GameOverlayService.EXTRA_EXPANDED, call.getString("expanded", ""))
-            .putExtra(GameOverlayService.EXTRA_WARNING, call.getString("warning", ""));
-        getContext().startService(service);
-        call.resolve();
+        new Handler(Looper.getMainLooper()).post(() -> {
+            boolean accepted = GameOverlayService.applyText(
+                call.getString("frameId", ""), call.getBoolean("pauseAuto", false),
+                call.getString("collapsed", ""), call.getString("expanded", ""), call.getString("warning", ""));
+            JSObject result = new JSObject();
+            result.put("accepted", accepted);
+            call.resolve(result);
+        });
     }
 }

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { GameMode, Language } from './types';
 import ModeSelection from './components/ModeSelection';
 import InputScreen from './components/InputScreen';
+import { readOverlayStatus, stopOverlay } from './utils/gameOverlay';
 
 const App: React.FC = () => {
   const [currentMode, setCurrentMode] = useState<GameMode | null>(null);
@@ -11,7 +12,9 @@ const App: React.FC = () => {
     setCurrentMode(mode);
   };
 
-  const handleBack = () => {
+  const handleBack = async () => {
+    // The mode owns the frame listener. Do not keep sharing with no one to read the frames.
+    if ((await readOverlayStatus()).running) await stopOverlay();
     setCurrentMode(null);
   };
 

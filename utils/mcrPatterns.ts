@@ -219,7 +219,7 @@ const recognizeSetPatterns = (
   allCounts: number[],
   ctx: MCRContext,
   singleWait: boolean,
-  nineGates: boolean,
+  special?: 'nineGates' | 'knitted',
 ): RecognizedPattern[] => {
   const out: RecognizedPattern[] = [];
   const add = (id: string, count = 1) => {
@@ -231,7 +231,9 @@ const recognizeSetPatterns = (
     ...locked.map(item => viewOfShape(item.shape, item.kongKind === 'concealed', item.kong, item.kongKind)),
     ...decomposition.shapes.map(shape => viewOfShape(shape, true, false)),
   ];
-  if (views.length !== 4) return out;
+  // 组合龙的三组特殊顺子不参与普通顺子间的搭配，只看余下一副和将。
+  const knitted = special === 'knitted';
+  if (views.length !== (knitted ? 1 : 4)) return out;
 
   const pongs = views.filter(view => view.kind === 'pong');
   const chows = views.filter(view => view.kind === 'chow');
@@ -251,9 +253,9 @@ const recognizeSetPatterns = (
   const chowStarts = chows.map(view => view.indices[0]);
 
   // 平和 / 全带幺 / 全带五
-  if (chows.length === 4 && isNumberIndex(pair)) add('pingHu');
-  if (views.every(view => view.indices.some(isTerminalOrHonorIndex)) && isTerminalOrHonorIndex(pair)) add('quanDaiYao');
-  if (views.every(view => view.indices.every(isNumberIndex) && view.indices.some(index => numberValueOfIndex(index) === 5)) &&
+  if (chows.length === views.length && isNumberIndex(pair)) add('pingHu');
+  if (!knitted && views.every(view => view.indices.some(isTerminalOrHonorIndex)) && isTerminalOrHonorIndex(pair)) add('quanDaiYao');
+  if (!knitted && views.every(view => view.indices.every(isNumberIndex) && view.indices.some(index => numberValueOfIndex(index) === 5)) &&
     isNumberIndex(pair) && numberValueOfIndex(pair) === 5) add('quanDaiWu');
 
   // 碰碰和 / 暗刻族 / 杠数
@@ -306,7 +308,8 @@ const recognizeSetPatterns = (
   // 门风/圈风刻与三风刻会消化对应风刻的幺九刻，按参考口径在同一次拆分里扣减：
   // 三风刻扣三副风刻，门风与圈风各扣一副（同一副只扣一次）。
   let yaoJiuKeCount = yaoJiuPongs;
-  if (nineGates) yaoJiuKeCount -= 1;
+  if (special === 'nineGates') yaoJiuKeCount -= 1;
+  if (knitted) yaoJiuKeCount -= dragonPongs; // 余下一副箭刻不再兼计幺九刻
   if (windPongs === 3) {
     yaoJiuKeCount = Math.max(0, yaoJiuKeCount - 3);
   } else if (windPongs < 4) {
@@ -318,6 +321,11 @@ const recognizeSetPatterns = (
   // 边张 / 坎张 / 单钓将：只在记录和牌张时按当前拆分的听牌形状判定。
   const waitShape = singleWait && ctx.winningTile ? waitPatternId(decomposition, ctx.winningTile) : null;
   if (waitShape) add(waitShape);
+  if (knitted) {
+    // 其余五张与龙身合用四张同牌才计四归一，已成杠的四张不计。
+    if (!kongCount && allCounts.includes(4)) add('siGuiYi');
+    return out;
+  }
 
   // 同刻：三同刻已含双同刻，故双同刻只计恰好两花色
   const suitsByValue = new Map<number, Set<number>>();
@@ -588,14 +596,13 @@ const isNineGatesThirteen = (counts: number[], suit: number): boolean => {
 };
 
 /**
- * 特殊结构番种：七对、连七对、九莲宝灯、七星不靠、全不靠、组合龙。
+ * 特殊结构番种：七对、连七对、九莲宝灯、七星不靠、全不靠。
  * 九莲宝灯只在记录了和牌张、且去掉和牌张后正好是 1112345678999 时成立。
  */
 const recognizeStructurePatterns = (
   allTiles: Tile[],
   melds: Meld[],
   counts: Map<string, number>,
-  concealedCounts: number[],
   ctx: MCRContext,
 ): RecognizedPattern[] => {
   const out: RecognizedPattern[] = [];
@@ -639,10 +646,6 @@ const recognizeStructurePatterns = (
   if (knitted === 'sevenStars') add('qiXingBuKao');
   else if (knitted === 'lesser') add('quanBuKao');
 
-  // 组合龙：147/258/369 三组龙齐全，且整手牌为合法和牌结构
-  if (knittedRemainders(concealedCounts).length > 0 && checkWinning(concealedCounts, melds.length, GameMode.MCR)) {
-    add('zuHeLong');
-  }
   return out;
 };
 
@@ -660,7 +663,7 @@ export const recognizeMCRPatterns = (
   const allCounts = countsToArray(counts);
   const tilePatterns = recognizeTilePatterns(allTiles, counts);
   const concealedCounts = countsToArray(countTiles(hand));
-  const structures = recognizeStructurePatterns(allTiles, melds, counts, concealedCounts, ctx);
+  const structures = recognizeStructurePatterns(allTiles, melds, counts, ctx);
   const exclusive = structures.filter(r => EXCLUSIVE_STRUCTURE_IDS.has(r.pattern.id));
   const shared = structures.filter(r => !EXCLUSIVE_STRUCTURE_IDS.has(r.pattern.id) && r.pattern.id !== 'siGuiYi');
 
@@ -669,8 +672,24 @@ export const recognizeMCRPatterns = (
   const candidates: RecognizedPattern[][] = decompositions.map(decomposition => [
     ...tilePatterns,
     ...shared,
-    ...recognizeSetPatterns(decomposition, locked, melds, winSource, allCounts, ctx, singleWait, structures.some(r => r.pattern.id === 'jiuLianBaoDeng')),
+    ...recognizeSetPatterns(decomposition, locked, melds, winSource, allCounts, ctx, singleWait,
+      structures.some(r => r.pattern.id === 'jiuLianBaoDeng') ? 'nineGates' : undefined),
   ]);
+  const dragon = getPatternById('zuHeLong');
+  if (dragon && melds.length <= 1) {
+    for (const rest of knittedRemainders(concealedCounts)) {
+      const knitted = { pattern: dragon, count: 1 };
+      // 九张数牌全齐的全不靠可另计组合龙，余下五张孤字不作面子和将。
+      if (structures.some(r => r.pattern.id === 'quanBuKao')) {
+        candidates.push([...tilePatterns, ...shared, knitted]);
+        continue;
+      }
+      for (const decomposition of decomposeHand(rest, 1 - melds.length)) {
+        candidates.push([...tilePatterns, knitted,
+          ...recognizeSetPatterns(decomposition, locked, melds, winSource, allCounts, ctx, singleWait, 'knitted')]);
+      }
+    }
+  }
   exclusive.forEach(structure => candidates.push([
     ...tilePatterns, ...shared, structure,
     ...(structure.pattern.id === 'qiDui' ? structures.filter(r => r.pattern.id === 'siGuiYi') : []),

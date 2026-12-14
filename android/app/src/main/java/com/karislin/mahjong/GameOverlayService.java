@@ -36,6 +36,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.core.app.NotificationCompat;
@@ -47,18 +48,14 @@ import java.nio.ByteBuffer;
 
 /**
  * Foreground service that owns the user-granted screen capture session and a floating ball.
- * A tap on the ball grabs exactly one frame and hands it to the WebView, which owns all
+ * A tap or an explicitly enabled refresh grabs one frame for the WebView, which owns all
  * recognition and rule logic. Nothing is stored to disk and nothing is uploaded.
  */
 public class GameOverlayService extends Service {
     public static final String ACTION_START = "com.karislin.mahjong.overlay.START";
     public static final String ACTION_STOP = "com.karislin.mahjong.overlay.STOP";
-    public static final String ACTION_SET_TEXT = "com.karislin.mahjong.overlay.SET_TEXT";
     public static final String EXTRA_RESULT_CODE = "resultCode";
     public static final String EXTRA_RESULT_DATA = "resultData";
-    public static final String EXTRA_COLLAPSED = "collapsed";
-    public static final String EXTRA_EXPANDED = "expanded";
-    public static final String EXTRA_WARNING = "warning";
 
     private static final String CHANNEL_ID = "mahjong-overlay";
     private static final String TAG = "GameOverlay";
@@ -66,15 +63,17 @@ public class GameOverlayService extends Service {
     private static final int MAX_FRAME_EDGE = 1600;
 
     /** Set while the service is alive so the plugin can report honest status. */
-    private static GameOverlayService current;
+    private static volatile GameOverlayService current;
+    // The user reviews tiles in the app itself. Never cover those controls with our overlay.
+    private static boolean hostVisible;
 
     public interface FrameListener {
-        void onFrame(String dataUrl, int width, int height, long elapsedMs);
+        void onFrame(String dataUrl, int width, int height, long elapsedMs, String frameId, boolean automatic);
 
         void onServiceState(boolean running, String reason);
     }
 
-    private static FrameListener listener;
+    private static volatile FrameListener listener;
 
     public static void setFrameListener(FrameListener value) {
         listener = value;
@@ -84,9 +83,27 @@ public class GameOverlayService extends Service {
         return current != null;
     }
 
+    static void setHostVisible(boolean visible) {
+        hostVisible = visible;
+        GameOverlayService service = current;
+        if (service == null) return;
+        if (visible) pauseForReview();
+        if (service.ball != null) service.ball.setVisibility(visible ? View.GONE : View.VISIBLE);
+        service.renderPanel();
+    }
+
+    public static void pauseForReview() {
+        GameOverlayService service = current;
+        if (service != null) {
+            service.cancelRequest();
+            service.pauseAuto();
+        }
+    }
+
     private MediaProjection projection;
     private VirtualDisplay display;
-    private ImageReader reader;
+    private volatile ImageReader reader;
+    private MediaProjection.Callback projectionCallback;
     private Handler handler;
     private WindowManager windowManager;
     private View ball;
@@ -94,13 +111,17 @@ public class GameOverlayService extends Service {
     private LinearLayout panel;
     private TextView collapsedView;
     private TextView detailView;
+    private ScrollView detailScroll;
+    private TextView autoButton;
+    private TextView openButton;
     private WindowManager.LayoutParams ballParams;
     private WindowManager.LayoutParams panelParams;
     private boolean expanded;
     private String collapsedText = "";
     private String expandedText = "";
     private String warningText = "";
-    private int captureWidth, captureHeight, captureDensity;
+    private int screenWidth, screenHeight, screenDensity;
+    private int captureDensity;
     private BroadcastReceiver screenReceiver;
     /** Frames are consumed here, never on the main thread: encoding a 1600px JPEG blocks UI. */
     private HandlerThread captureThread;
@@ -109,6 +130,19 @@ public class GameOverlayService extends Service {
     private boolean captureRequested;
     private boolean frameInFlight;
     private static final long CAPTURE_TIMEOUT_MS = 1500L;
+    private static final long REFRESH_MS = 1500L;
+    private long captureStartedAt;
+    // Main thread only. A reply must belong to this request, including after a restart.
+    private static long nextFrameId;
+    private String pendingFrameId;
+    private boolean autoEnabled, autoStarted, automaticRequest;
+    private final Runnable refresh = () -> {
+        if (autoEnabled) requestCapture(true);
+    };
+    private final Runnable analysisTimeout = () -> {
+        pendingFrameId = null;
+        captureFailed("识别超时，点球重试");
+    };
     private static final String BALL_IDLE = "识";
     private static final String BALL_BUSY = "…";
 
@@ -148,13 +182,6 @@ public class GameOverlayService extends Service {
             stopSelfAndCleanup("user-request");
             return START_NOT_STICKY;
         }
-        if (ACTION_SET_TEXT.equals(action)) {
-            collapsedText = safe(intent.getStringExtra(EXTRA_COLLAPSED));
-            expandedText = safe(intent.getStringExtra(EXTRA_EXPANDED));
-            warningText = safe(intent.getStringExtra(EXTRA_WARNING));
-            renderPanel();
-            return START_STICKY;
-        }
         startInForeground();
         if (ACTION_START.equals(action) && projection == null) {
             Intent data = Build.VERSION.SDK_INT >= 33
@@ -172,25 +199,61 @@ public class GameOverlayService extends Service {
         return START_NOT_STICKY;
     }
 
-    private static String safe(String value) {
-        return value == null ? "" : value;
+    // Called on the main thread, serialized with capture, pause and shutdown.
+    static boolean applyText(String frameId, boolean pause, String collapsed, String expanded, String warning) {
+        GameOverlayService service = current;
+        if (service == null || service.projection == null) return false;
+        if (frameId.isEmpty()) {
+            // A photo or manual correction supersedes an outstanding game frame.
+            service.cancelRequest();
+            service.pauseAuto();
+        } else {
+            if (!frameId.equals(service.pendingFrameId)) return false;
+            service.pendingFrameId = null;
+            service.handler.removeCallbacks(service.analysisTimeout);
+            service.setBallIdle();
+            if (pause) service.pauseAuto();
+        }
+        service.collapsedText = collapsed;
+        service.expandedText = expanded;
+        service.warningText = warning;
+        service.renderPanel();
+        service.scheduleRefresh();
+        return true;
     }
 
-    private void startInForeground() {
+    private Notification sharingNotification() {
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent content = PendingIntent.getActivity(this, 0, open,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Intent stop = new Intent(this, GameOverlayService.class).setAction(ACTION_STOP);
         PendingIntent stopIntent = PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText("点击悬浮球识别当前画面")
+            .setContentText(autoEnabled ? "正在自动识别共享画面，间隔至少 1.5 秒"
+                : autoStarted ? "自动刷新已暂停，仍在共享画面，可点球识别" : "正在共享画面，点悬浮球识别一次")
+            .setOnlyAlertOnce(true)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .setContentIntent(content)
-            .addAction(0, "停止识别", stopIntent)
+            .addAction(0, "停止分享", stopIntent)
             .build();
+    }
+
+    private void updateNotification() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null && manager.areNotificationsEnabled()) {
+            try {
+                manager.notify(NOTIFICATION_ID, sharingNotification());
+            } catch (SecurityException denied) {
+                Log.i(TAG, "Notification permission unavailable");
+            }
+        }
+    }
+
+    private void startInForeground() {
+        Notification notification = sharingNotification();
         if (Build.VERSION.SDK_INT >= 29) {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -220,15 +283,25 @@ public class GameOverlayService extends Service {
             stopSelfAndCleanup("projection-denied");
             return;
         }
-        projection.registerCallback(new MediaProjection.Callback() {
+        projectionCallback = new MediaProjection.Callback() {
+            @Override
+            public void onCapturedContentResize(int width, int height) {
+                if (projectionCallback == this) resizeCapture(width, height);
+            }
+
             @Override
             public void onStop() {
                 // The system revoked capture (user stopped it or the app went away).
-                stopSelfAndCleanup("projection-stopped");
+                if (projectionCallback == this) stopSelfAndCleanup("projection-stopped");
             }
-        }, handler);
+        };
+        projection.registerCallback(projectionCallback, handler);
         readDisplayMetrics();
-        createVirtualDisplay();
+        captureDensity = screenDensity;
+        reader = createReader(screenWidth, screenHeight);
+        display = projection.createVirtualDisplay("mahjong-overlay", screenWidth, screenHeight, captureDensity,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, captureHandler);
+        if (display == null) throw new IllegalStateException("virtual display rejected");
         addOverlayViews();
         current = this;
         if (listener != null) listener.onServiceState(true, "running");
@@ -243,32 +316,63 @@ public class GameOverlayService extends Service {
         } else {
             metrics.setTo(getResources().getDisplayMetrics());
         }
-        captureWidth = metrics.widthPixels;
-        captureHeight = metrics.heightPixels;
-        captureDensity = metrics.densityDpi;
+        screenWidth = metrics.widthPixels;
+        screenHeight = metrics.heightPixels;
+        screenDensity = metrics.densityDpi;
     }
 
-    private void createVirtualDisplay() {
-        releaseCapture();
-        reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2);
-        // The queue must always be drained: two unreleased buffers stall the mirrored display,
-        // which freezes the captured screen and makes every later acquireLatestImage() return null.
-        reader.setOnImageAvailableListener(this::onImageAvailable, captureHandler);
-        display = projection.createVirtualDisplay("mahjong-overlay", captureWidth, captureHeight, captureDensity,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, captureHandler);
-        if (display == null) {
-            throw new IllegalStateException("virtual display rejected");
+    private ImageReader createReader(int width, int height) {
+        ImageReader next = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+        try {
+            // Always drain the queue, even when no tap is pending.
+            next.setOnImageAvailableListener(this::onImageAvailable, captureHandler);
+            return next;
+        } catch (RuntimeException error) {
+            next.close();
+            throw error;
         }
     }
 
-    private void releaseCapture() {
-        if (display != null) {
-            display.release();
-            display = null;
-        }
-        if (reader != null) {
-            reader.close();
-            reader = null;
+    private void retireReader(ImageReader old) {
+        if (old == null) return;
+        old.setOnImageAvailableListener(null, null);
+        // Closing the reader invalidates even an acquired Image. Finish encoding first.
+        captureHandler.post(old::close);
+    }
+
+    private void resizeCapture(int width, int height) {
+        if (display == null || reader == null || width <= 0 || height <= 0) return;
+        boolean sameSize = reader.getWidth() == width && reader.getHeight() == height;
+        if (sameSize && captureDensity == screenDensity) return;
+
+        ImageReader next = null;
+        try {
+            // A projection grants one virtual display. Only its output surface changes.
+            if (!sameSize) {
+                next = createReader(width, height);
+                display.setSurface(null);
+            }
+            display.resize(width, height, screenDensity);
+            captureDensity = screenDensity;
+            if (next != null) {
+                ImageReader old = reader;
+                synchronized (frameLock) {
+                    display.setSurface(next.getSurface());
+                    reader = next;
+                    // An outstanding tap can still consume a frame at the new size.
+                    frameInFlight = false;
+                }
+                next = null;
+                retireReader(old);
+                if (captureRequested) {
+                    handler.removeCallbacks(captureWatchdog);
+                    handler.postDelayed(captureWatchdog, CAPTURE_TIMEOUT_MS);
+                }
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Failed to resize projection", error);
+            retireReader(next);
+            stopSelfAndCleanup("resize-failed");
         }
     }
 
@@ -287,6 +391,7 @@ public class GameOverlayService extends Service {
             shape.setColor(Color.parseColor("#1F2A44"));
             shape.setStroke(3, Color.parseColor("#8CE99A"));
             dot.setBackground(shape);
+            dot.setVisibility(hostVisible ? View.GONE : View.VISIBLE);
             ball = dot;
             ballLabel = dot;
             ballParams = new WindowManager.LayoutParams(dp(52), dp(52), type,
@@ -318,7 +423,7 @@ public class GameOverlayService extends Service {
                             moveAnchor(startX + dx, startY - dy);
                             return true;
                         case MotionEvent.ACTION_UP:
-                            if (!moved) requestCapture();
+                            if (!moved) requestCapture(false);
                             return true;
                         default:
                             return false;
@@ -349,22 +454,50 @@ public class GameOverlayService extends Service {
             detailView = new TextView(this);
             detailView.setTextColor(Color.parseColor("#D7E3F4"));
             detailView.setTextSize(12f);
-            detailView.setVisibility(View.GONE);
-            panel.addView(detailView);
+            // Keep the controls reachable even with long advice in landscape.
+            detailScroll = new ScrollView(this);
+            detailScroll.addView(detailView);
+            detailScroll.setVisibility(View.GONE);
+            panel.addView(detailScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            TextView open = new TextView(this);
-            open.setText("展开 / 收起详情");
-            open.setTextColor(Color.parseColor("#8CE99A"));
-            open.setTextSize(11f);
-            open.setPadding(0, dp(6), 0, 0);
-            panel.addView(open);
-            open.setOnClickListener(v -> {
+            View.OnClickListener review = v -> {
+                pauseForReview();
+                try {
+                    startActivity(new Intent(this, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "Cannot open review screen", error);
+                }
+            };
+            collapsedView.setOnClickListener(review);
+            detailView.setOnClickListener(review);
+
+            LinearLayout controls = new LinearLayout(this);
+            panel.addView(controls);
+            openButton = control(controls, "展开");
+            openButton.setOnClickListener(v -> {
                 expanded = !expanded;
                 renderPanel();
             });
+            autoButton = control(controls, "自动刷新");
+            autoButton.setOnClickListener(v -> {
+                if (autoEnabled) {
+                    pauseAuto();
+                } else {
+                    autoStarted = autoEnabled = true;
+                    updateNotification();
+                    captureStartedAt = SystemClock.uptimeMillis();
+                    renderPanel();
+                    scheduleRefresh();
+                }
+            });
+            TextView stop = control(controls, "停止分享");
+            stop.setTextColor(Color.parseColor("#FFB5AD"));
+            stop.setOnClickListener(v -> stopSelfAndCleanup("user-request"));
 
             panel.setVisibility(View.GONE);
-            panelParams = new WindowManager.LayoutParams(dp(232), WindowManager.LayoutParams.WRAP_CONTENT, type,
+            panelParams = new WindowManager.LayoutParams(Math.min(dp(232), screenWidth), WindowManager.LayoutParams.WRAP_CONTENT, type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
             panelParams.gravity = Gravity.BOTTOM | Gravity.START;
             panelParams.x = dp(16);
@@ -373,7 +506,18 @@ public class GameOverlayService extends Service {
         } else if (panel.getParent() == null) {
             windowManager.addView(panel, panelParams);
         }
+        moveAnchor(ballParams.x, ballParams.y);
         renderPanel();
+    }
+
+    private TextView control(LinearLayout row, String label) {
+        TextView button = new TextView(this);
+        button.setText(label);
+        button.setTextColor(Color.parseColor("#8CE99A"));
+        button.setTextSize(12f);
+        button.setGravity(Gravity.CENTER);
+        row.addView(button, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        return button;
     }
 
     private void safeUpdate(View view, WindowManager.LayoutParams params) {
@@ -387,36 +531,76 @@ public class GameOverlayService extends Service {
     private void renderPanel() {
         if (panel == null || collapsedView == null) return;
         if (collapsedText.isEmpty()) expanded = false;
+        openButton.setText(expanded ? "收起" : "展开");
+        autoButton.setText(autoEnabled ? "暂停刷新" : autoStarted ? "恢复刷新" : "自动刷新");
         boolean showDetails = expanded && !expandedText.isEmpty();
         collapsedView.setText(warningText.isEmpty() ? collapsedText : collapsedText + "\n⚠ " + warningText);
         collapsedView.setVisibility(showDetails ? View.GONE : View.VISIBLE);
         detailView.setText(expandedText);
-        detailView.setVisibility(showDetails ? View.VISIBLE : View.GONE);
-        panel.setVisibility(collapsedText.isEmpty() ? View.GONE : View.VISIBLE);
+        detailScroll.setVisibility(showDetails ? View.VISIBLE : View.GONE);
+        panel.setVisibility(hostVisible || (collapsedText.isEmpty() && !autoStarted) ? View.GONE : View.VISIBLE);
         // Text length changes the panel height, which changes how far up it may sit.
         panel.post(this::anchorPanel);
     }
 
+    private void scheduleRefresh() {
+        handler.removeCallbacks(refresh);
+        if (autoEnabled && pendingFrameId == null && !captureRequested) {
+            handler.postAtTime(refresh, Math.max(captureStartedAt + REFRESH_MS, SystemClock.uptimeMillis() + 250L));
+        }
+    }
+
+    private void cancelRequest() {
+        handler.removeCallbacks(captureWatchdog);
+        handler.removeCallbacks(analysisTimeout);
+        pendingFrameId = null;
+        synchronized (frameLock) {
+            // An encoder already running keeps its slot until finishFrame discards it.
+            captureRequested = false;
+        }
+        setBallIdle();
+    }
+
+    private void pauseAuto() {
+        if (!autoEnabled) return;
+        autoEnabled = false;
+        handler.removeCallbacks(refresh);
+        if (automaticRequest && (captureRequested || pendingFrameId != null)) cancelRequest();
+        updateNotification();
+        renderPanel();
+    }
+
+    private void captureFailed(String message) {
+        setBallIdle();
+        pauseAuto();
+        collapsedText = expandedText = message;
+        warningText = "";
+        renderPanel();
+    }
+
     /**
-     * A ball tap only asks for a frame; the capture thread delivers it as soon as the display
+     * A tap or timer only asks for a frame; the capture thread delivers it when the display
      * composes one. A motionless table produces no new frame, so the ball label changes to force
      * a composition, and the watchdog reports honestly instead of leaving the tap silently dead.
      */
-    private void requestCapture() {
+    private void requestCapture(boolean automatic) {
         if (reader == null || projection == null) {
             Log.i(TAG, "tap ignored: no capture session");
             return;
         }
         synchronized (frameLock) {
-            if (captureRequested || frameInFlight) {
+            if (captureRequested || frameInFlight || pendingFrameId != null) {
                 // A stuck request here is the "ball does nothing" signature.
                 Log.i(TAG, "tap ignored: previous capture still pending");
                 return;
             }
             captureRequested = true;
         }
-        Log.i(TAG, "tap: capture requested");
-        handler.post(this::setBallBusy);
+        handler.removeCallbacks(refresh);
+        automaticRequest = automatic;
+        captureStartedAt = SystemClock.uptimeMillis();
+        if (!automatic) Log.i(TAG, "tap: capture requested");
+        setBallBusy();
         handler.postDelayed(captureWatchdog, CAPTURE_TIMEOUT_MS);
     }
 
@@ -428,8 +612,8 @@ public class GameOverlayService extends Service {
                 timedOut = captureRequested && !frameInFlight;
                 if (timedOut) captureRequested = false;
             }
-            setBallIdle();
             if (timedOut) {
+                captureFailed("未取到画面，点球重试");
                 Log.i(TAG, "no frame within " + CAPTURE_TIMEOUT_MS + "ms: captured display is idle");
                 if (listener != null) listener.onServiceState(true, "capture-timeout");
             }
@@ -446,7 +630,7 @@ public class GameOverlayService extends Service {
         if (image == null) return;
         boolean wanted;
         synchronized (frameLock) {
-            wanted = captureRequested && !frameInFlight;
+            wanted = source == reader && captureRequested && !frameInFlight;
             if (wanted) frameInFlight = true;
         }
         if (!wanted) {
@@ -454,21 +638,39 @@ public class GameOverlayService extends Service {
             return;
         }
         try {
-            publishFrame(image);
+            publishFrame(source, image);
         } catch (Exception e) {
-            if (listener != null) listener.onServiceState(true, "capture-failed:" + e.getMessage());
+            handler.post(() -> {
+                if (finishFrame(source)) {
+                    captureFailed("取帧失败，点球重试");
+                    if (listener != null) listener.onServiceState(true, "capture-failed:" + e.getMessage());
+                }
+            });
         } finally {
             image.close();
-            synchronized (frameLock) {
-                captureRequested = false;
-                frameInFlight = false;
-            }
-            handler.removeCallbacks(captureWatchdog);
-            handler.post(this::setBallIdle);
         }
     }
 
-    private void publishFrame(Image image) {
+    // Delivery, resize and teardown run on the main thread. An old frame must never
+    // complete a request for the replacement reader or update a stopped overlay.
+    private boolean finishFrame(ImageReader source) {
+        if (source != reader) return false;
+        boolean accepted;
+        synchronized (frameLock) {
+            accepted = captureRequested;
+            captureRequested = false;
+            frameInFlight = false;
+        }
+        handler.removeCallbacks(captureWatchdog);
+        if (!accepted) {
+            setBallIdle();
+            scheduleRefresh();
+            return false;
+        }
+        return true;
+    }
+
+    private void publishFrame(ImageReader source, Image image) {
         long start = SystemClock.elapsedRealtime();
         Bitmap frame = toBitmap(image);
         Bitmap scaled = scaleDown(frame);
@@ -482,7 +684,17 @@ public class GameOverlayService extends Service {
         // listener=false means the WebView never receives the frame: the ball looks dead although
         // capture worked. That distinction is invisible on screen, so it is logged here.
         Log.i(TAG, "frame " + width + "x" + height + " encoded in " + ms + "ms listener=" + (listener != null));
-        if (listener != null) listener.onFrame(dataUrl, width, height, ms);
+        handler.post(() -> {
+            if (!finishFrame(source)) return;
+            FrameListener target = listener;
+            if (target == null) {
+                captureFailed("请打开助手后重试");
+                return;
+            }
+            pendingFrameId = Long.toString(++nextFrameId);
+            handler.postDelayed(analysisTimeout, 10000L);
+            target.onFrame(dataUrl, width, height, ms, pendingFrameId, automaticRequest);
+        });
     }
 
     private void setBallBusy() {
@@ -520,13 +732,19 @@ public class GameOverlayService extends Service {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // Rotation invalidates the mirrored size; rebuild the virtual display with the new metrics.
-        if (projection != null) {
-            readDisplayMetrics();
-            createVirtualDisplay();
+        readDisplayMetrics();
+        if (reader != null) {
+            // Android 14+ may mirror a single app smaller than the physical screen.
+            // Its size comes from onCapturedContentResize, not the device configuration.
+            if (Build.VERSION.SDK_INT >= 34) {
+                resizeCapture(reader.getWidth(), reader.getHeight());
+            } else {
+                resizeCapture(screenWidth, screenHeight);
+            }
         }
         if (ball != null && ballParams != null) {
-            // The old position can be off-screen after the display size flips.
+            ballParams.width = ballParams.height = dp(52);
+            if (panelParams != null) panelParams.width = Math.min(dp(232), screenWidth);
             moveAnchor(ballParams.x, ballParams.y);
         }
     }
@@ -541,26 +759,45 @@ public class GameOverlayService extends Service {
             }
             screenReceiver = null;
         }
-        handler.removeCallbacks(captureWatchdog);
-        releaseCapture();
+        cleanupSession();
         if (captureThread != null) {
             captureThread.quitSafely();
             captureThread = null;
             captureHandler = null;
         }
-        current = null;
-        if (listener != null) listener.onServiceState(false, "stopped");
+        if (current == this) {
+            current = null;
+            if (listener != null) listener.onServiceState(false, "stopped");
+        }
         super.onDestroy();
     }
 
-    private void stopSelfAndCleanup(String reason) {
+    private void cleanupSession() {
+        handler.removeCallbacks(refresh);
+        handler.removeCallbacks(analysisTimeout);
+        pendingFrameId = null;
+        autoStarted = autoEnabled = automaticRequest = false;
         handler.removeCallbacks(captureWatchdog);
         synchronized (frameLock) {
             captureRequested = false;
             frameInFlight = false;
         }
-        releaseCapture();
+        ImageReader old = reader;
+        reader = null;
+        if (display != null) {
+            try {
+                display.release();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Failed to release display", error);
+            }
+            display = null;
+        }
+        retireReader(old);
         if (projection != null) {
+            if (projectionCallback != null) {
+                projection.unregisterCallback(projectionCallback);
+                projectionCallback = null;
+            }
             try {
                 projection.stop();
             } catch (Exception ignored) {
@@ -569,6 +806,18 @@ public class GameOverlayService extends Service {
             projection = null;
         }
         removeOverlayViews();
+        ball = null;
+        ballLabel = null;
+        openButton = autoButton = null;
+        detailScroll = null;
+        panel = null;
+        collapsedText = expandedText = warningText = "";
+        expanded = false;
+    }
+
+    private void stopSelfAndCleanup(String reason) {
+        cleanupSession();
+        if (current == this) current = null;
         NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID);
         if (listener != null) listener.onServiceState(false, reason);
         stopForeground(true);
@@ -595,11 +844,11 @@ public class GameOverlayService extends Service {
      * against a system edge, where it looks gone and cannot be tapped.
      */
     private int clampX(int value) {
-        return Math.max(0, Math.min(value, captureWidth - dp(52)));
+        return Math.max(0, Math.min(value, screenWidth - dp(52)));
     }
 
     private int clampY(int value) {
-        return Math.max(0, Math.min(value, captureHeight - dp(52)));
+        return Math.max(0, Math.min(value, screenHeight - dp(52)));
     }
 
     /** Move the ball and keep the advice panel anchored just above it. */
@@ -617,8 +866,8 @@ public class GameOverlayService extends Service {
     private void anchorPanel() {
         if (panel == null || panelParams == null || ballParams == null) return;
         int panelHeight = panel.getHeight() > 0 ? panel.getHeight() : dp(150);
-        panelParams.x = Math.max(0, Math.min(ballParams.x, captureWidth - dp(232)));
-        panelParams.y = Math.max(0, Math.min(ballParams.y + dp(60), captureHeight - panelHeight - dp(8)));
+        panelParams.x = Math.max(0, Math.min(ballParams.x, screenWidth - panelParams.width));
+        panelParams.y = Math.max(0, Math.min(ballParams.y + dp(60), screenHeight - panelHeight - dp(8)));
         safeUpdate(panel, panelParams);
     }
 }

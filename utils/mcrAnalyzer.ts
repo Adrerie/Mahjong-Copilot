@@ -6,8 +6,8 @@
 
 import { Tile, Meld, Suit, FanSuggestion, Language } from '../types';
 import { createTile, getTileKey, TEXT } from '../constants';
-import { countTiles, getSuitCount } from './tileHelpers';
-import { calculateShanten } from './shantenCalculator';
+import { countTiles, countsToArray, getSuitCount, indexToTile } from './tileHelpers';
+import { calculateKokushiShanten, calculateShanten } from './shantenCalculator';
 import { recognizeMCRPatterns, calculateTotalFan, calculateMCRExtras } from './mcrPatterns';
 
 // ========== 辅助函数 ==========
@@ -117,6 +117,23 @@ export const analyzeMCR = (hand: Tile[], melds: Meld[], lang: Language, wallCoun
   const allTiles = [...hand, ...melds.flatMap(m => m.tiles)];
   const counts = countTiles(allTiles);
   const handCounts = countTiles(hand);
+  const shanten = calculateShanten(hand, melds);
+
+  // 十三幺是最近的和牌方向时，不混入拆掉幺九字牌才能做的顺子建议。
+  if (!melds.length && (hand.length === 13 || hand.length === 14) && shanten >= 0 && shanten <= 3) {
+    const tiles = countsToArray(handCounts);
+    if (calculateKokushiShanten(tiles) === shanten) {
+      const required = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
+      const missingTiles = required.filter(i => !tiles[i]).map(indexToTile);
+      const patternDetails = [lang === 'zh'
+        ? `${t.thirteenOrphans}潜力（88番），${shanten}向听`
+        : `${t.thirteenOrphans} potential (88 fan), ${shanten} shanten`];
+      if (!required.some(i => tiles[i] >= 2)) {
+        patternDetails.push(lang === 'zh' ? '还需任意一种幺九牌或字牌成对' : 'Also pair any terminal or honor');
+      }
+      return [{ name: t.thirteenOrphans, baseFan: 88, fan: 88, probability: 0, missingTiles, patternDetails }];
+    }
+  }
   
   // --- 48番 番种检测 ---
 
@@ -507,7 +524,7 @@ export const analyzeMCR = (hand: Tile[], melds: Meld[], lang: Language, wallCoun
   if(hasManMCR) gates++; if(hasPinMCR) gates++; if(hasSouMCR) gates++; if(hasWindMCR) gates++; if(hasDragonMCR) gates++;
   
   // 向听数用与主分析同一套算法，避免「同一批牌被多副面子重复计入」的乐观估算
-  const shantenEstimate = Math.max(0, calculateShanten(hand, melds));
+  const shantenEstimate = Math.max(0, shanten);
   
   if (gates === 5 && shantenEstimate <= 2) {
     const { score: exScore, details: exDetails } = calculateMCRExtras(allTiles, melds, ['wuMenQi']);

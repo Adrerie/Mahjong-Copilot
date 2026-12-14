@@ -1,11 +1,13 @@
 import { createTile } from '../constants';
-import type { AnalysisResult, GameMode, GameState, Language, Tile } from '../types';
+import { GameMode, type AnalysisResult, type GameState, type Language, type Tile } from '../types';
 import { decodeEntryState, entryStorageKey, planImportedState } from './entryEditing';
 import { analyzeGame } from './mahjongLogic';
 import { validateGameState } from './inputValidation';
 import { TILE_OPTIONS, type ScreenshotTile } from './mcrScreenshot';
 import { storeVerifiedGameGlyphs } from './gameTileFaces';
-import { recognizeGameHand } from './gameHandScan';
+import { prepareGameFrame, recognizeGameHand } from './gameHandScan';
+import { compareHandSnapshots, type HandDelta } from './gameSnapshot';
+import { readGameRiver, rememberRiver, type RiverSlot } from './gameRiver';
 import { detectTable, handKeysFromDetections } from './realTableDetector';
 import {
   formatOverlayAnalysis, overlayTileText, renderOverlayPanel, type OverlayPanelText, type OverlayView,
@@ -33,6 +35,32 @@ export interface OverlayFrameOutcome {
   view?: OverlayView;
   state?: GameState;
   result?: AnalysisResult;
+  lang?: Language;
+  river?: RiverSlot[];
+  previous?: GameState | null;
+  change?: HandDelta;
+  resynced?: boolean;
+}
+
+export interface OverlayReview {
+  river?: RiverSlot[];
+  confirmedDiscard?: string;
+  newRound?: boolean;
+}
+
+const tileKey = (tile: Tile) => `${tile.suit}${tile.value}`;
+const tileName = (key: string, lang: Language) => lang === 'zh'
+  ? TILE_OPTIONS.find(t => t.key === key)?.name ?? key : key;
+
+export function overlayChangeText(outcome: OverlayFrameOutcome, lang: Language) {
+  const zh = lang === 'zh';
+  if (outcome.resynced) return zh ? '已按本帧重建，未沿用旧牌河' : 'Rebuilt from this frame without previous discards';
+  const delta = outcome.change;
+  if (!delta) return '';
+  if (delta.kind === 'draw') return (zh ? '手牌多一张' : 'Added ') + tileName(delta.added[0], lang);
+  if (delta.kind === 'discard') return (zh ? '手牌少一张' : 'Removed ') + tileName(delta.removed[0], lang);
+  if (delta.kind === 'ambiguous') return zh ? '画面间有换牌，未推断摸打' : 'Tiles changed between frames. No actions inferred.';
+  return '';
 }
 
 /** Recognized slots become tiles only when the key names a real tile; unknown slots stay out. */
@@ -58,7 +86,7 @@ export const readStoredEntry = (mode: GameMode): GameState | null => {
 
 /**
  * Pure part of the overlay flow: one recognized hand becomes a validated state plus the
- * overlay text. Fewer than 13 tiles never produces a discard and never enters the state.
+ * overlay text. Only confirmed melds count towards a shorter concealed hand.
  */
 export const buildOverlayOutcome = (
   entry: GameState | null,
@@ -68,49 +96,77 @@ export const buildOverlayOutcome = (
   source?: OverlaySource,
   slots?: ScreenshotTile[],
   gap?: HandGap,
+  review: OverlayReview = {},
+  unchangedResult?: AnalysisResult,
 ): OverlayFrameOutcome => {
   const head = source === 'model' ? '模型识牌' : source === 'game' ? '牌桌识别' : '识别';
   const pending = (note: string): OverlayFrameOutcome => ({
-    note, applied: false, handSize: hand.length, source, slots, gap,
+    note, applied: false, handSize: hand.length, source, slots, gap, previous: entry, river: review.river,
   });
   if (slots?.length && hand.length !== slots.length) {
-    return pending(`识出 ${hand.length}/${slots.length} 张，请核对未识别的牌面`);
+    const positions = slots.filter(s => !s.key).map(s => s.index+1).join('、');
+    return pending(lang === 'zh' ? `请点这里，确认第 ${positions} 张牌` : `Tap to check tile ${positions}`);
   }
   if (gap && gap.face === undefined) {
-    return pending(`可见 ${hand.length} 张，第 ${gap.index} 张后有空位。请再点悬浮球或回主界面确认。`);
+    return pending(lang === 'zh' ? `第 ${gap.index} 张后有空位，点这里确认` : `Tap to check the gap after tile ${gap.index}`);
   }
   if (gap?.face) {
     const [extra] = tilesFromKeys([gap.face]);
     if (!extra) return pending('请重新选择空位处的牌面');
     hand = [...hand.slice(0, gap.index), extra, ...hand.slice(gap.index)];
   }
-  if (hand.length < 13) {
-    return pending(`${head}只得出 ${hand.length} 张手牌，未写入局面`);
+  const meldCount = review.newRound ? 0 : entry?.melds.length ?? 0;
+  if (hand.length + 3 * meldCount < 13) {
+    return pending(lang === 'zh' ? (hand.length
+      ? `只得出 ${hand.length} 张手牌，请核对吃碰杠或再点一次` : '没看清手牌，回到游戏再点一次')
+      : 'Check your melds or return to the game and tap again.');
   }
   const base: GameState = entry ?? {
     mode, wallCount: null, voidSuit: null, hand: [], melds: [], discards: [], winSource: 'unknown',
   };
-  // YOLO can be a fallback for a game frame. Only a new photo starts a fresh position.
-  const candidate = planImportedState(base, mode, hand, { importMode: 'continue' });
+  const change = base.hand.length ? compareHandSnapshots(base.hand.map(tileKey), hand.map(tileKey), meldCount) : undefined;
+  // An unrelated hand is useful to analyse but must not inherit another round's pool or win facts.
+  const resynced = !!review.newRound || (hand.length >= 13 && (!!base.melds.length ||
+    !!change && (change.added.length > 1 || change.removed.length > 1)));
+  const selected = review.river?.filter(slot => slot.included && slot.key) ?? [];
+  const confirmed = !resynced && !selected.length && change?.kind === 'discard' &&
+    review.confirmedDiscard === change.removed[0]
+    ? base.hand.find(tile => tileKey(tile) === change.removed[0]) : undefined;
+  const candidate = planImportedState(base, mode, hand, {
+    importMode: resynced ? 'replace' : 'continue',
+    visibleRiver: selected.length ? tilesFromScreenshot(selected) : undefined,
+    confirmedDiscard: confirmed,
+  });
+  if (resynced) candidate.wallCount = null;
   const errors = validateGameState(candidate, lang);
   if (errors.length) {
-    return pending(`${head}结果未通过校验：${errors[0]}`);
+    return pending(errors[0]);
   }
-  const result = analyzeGame(candidate, lang);
+  const result = unchangedResult ?? analyzeGame(candidate, lang);
   const view = formatOverlayAnalysis(result, mode, lang);
-  const panel = renderOverlayPanel(view);
-  return {
+  const outcome: OverlayFrameOutcome = {
     note: view.headline,
     applied: true,
+    lang,
     handSize: hand.length,
     source,
     slots,
     gap,
-    panel: { ...panel, expanded: `${head} ${hand.length} 张：${hand.map(overlayTileText).join(' ')}\n${panel.expanded}` },
+    river: review.river, previous: entry, change: confirmed ? undefined : change, resynced,
     view,
     state: candidate,
     result,
   };
+  const changeText = overlayChangeText(outcome, lang);
+  const confirmedCount = candidate.discards.length;
+  const riverText = lang === 'zh' ? `已计入 ${confirmedCount} 张弃牌` : `${confirmedCount} confirmed discards`;
+  const meldText = candidate.melds.length
+    ? (lang === 'zh' ? `保留 ${candidate.melds.length} 副面子` : `${candidate.melds.length} recorded melds`) : '';
+  const turn = result.bestDiscard && (lang === 'zh' ? '轮到你出牌时参考' : 'For your discard turn only');
+  view.detailLines.push(...[changeText, riverText, meldText, turn].filter(Boolean));
+  const panel = renderOverlayPanel(view);
+  outcome.panel = { ...panel, expanded: `${head} ${hand.length} 张：${hand.map(overlayTileText).join(' ')}\n${panel.expanded}` };
+  return outcome;
 };
 
 /**
@@ -125,6 +181,8 @@ let busy = false;
 export interface OverlayFlowContext {
   mode: GameMode;
   lang: Language;
+  previous?: GameState | null;
+  last?: OverlayFrameOutcome | null;
   onOutcome?: (outcome: OverlayFrameOutcome) => void;
 }
 
@@ -137,44 +195,52 @@ export const handleOverlayFrame = async (
   busy = true;
   try {
     const blob = await (await fetch(frame.image)).blob();
-    const file = new File([blob], 'overlay-frame.jpg', { type: blob.type || 'image/jpeg' });
     // The overlay only ever runs on the game's own screen, so read that screen directly: the
     // tile row is fixed by the layout, while the photo model was trained on real tables.
     let slots: ScreenshotTile[] = [];
     let gap: HandGap | undefined;
-    let scanError = '';
+    let river: RiverSlot[] = [];
     try {
-      const scan = await recognizeGameHand(file);
-      slots = scan.slots;
-      if (scan.gapIndex !== null) gap = { index: scan.gapIndex };
-    } catch (error) {
-      scanError = error instanceof Error ? error.message : String(error);
+      const bitmap = await createImageBitmap(blob);
+      try {
+        const framePixels = prepareGameFrame(bitmap);
+        const scan = await recognizeGameHand(framePixels);
+        slots = scan.slots;
+        if (scan.gapIndex !== null) gap = { index: scan.gapIndex };
+        if (slots.length && context.mode === GameMode.MCR) river = readGameRiver(framePixels);
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // A hidden or cropped row can still be retried with a manual capture.
     }
     let hand = tilesFromScreenshot(slots);
     let source: OverlaySource = 'game';
-    // Say which stage produced nothing; "处理失败" alone sends people hunting for a crash.
-    let detail = scanError ? `牌桌扫描：${scanError}` : '';
-    if (!slots.length) {
+    if (!slots.length && !frame.automatic) {
       // No tile row at all: fall back to the model, which is the only reader that is not layout-bound.
       source = 'model';
       const detections = await detectTable(frame.image);
-      const modelDetail = detections === null ? '本机模型不可用'
-        : detections.length ? `模型 ${detections.length} 框` : '模型 0 框';
-      detail = detail ? `${detail} · ${modelDetail}` : modelDetail;
       if (detections?.length) hand = tilesFromKeys(handKeysFromDetections(detections));
     }
-    const outcome = buildOverlayOutcome(readStoredEntry(context.mode), context.mode, hand, context.lang, source, slots, gap);
-    if (!outcome.applied && detail) outcome.note += ` · ${detail}`;
-    await pushOverlayText(overlayTextForOutcome(outcome));
+    const last = context.last;
+    const unchanged = last?.state?.mode === context.mode && last.lang === context.lang &&
+      !gap && slots.length === hand.length &&
+      last.state.hand.length === hand.length && hand.every((t, i) => tileKey(t) === tileKey(last.state!.hand[i]));
+    // Keep an unconfirmed 14→13 change available while the same 13 tiles are still shown.
+    const previous = unchanged && last?.change?.kind === 'discard' ? last.previous :
+      last?.state ?? context.previous;
+    const outcome = buildOverlayOutcome(previous === undefined ? readStoredEntry(context.mode) : previous,
+      context.mode, hand, context.lang, source, slots, gap, { river }, unchanged ? last.result : undefined);
+    if (!await pushOverlayText(overlayTextForOutcome(outcome), { frameId: frame.frameId, pauseAuto: !outcome.applied })) return null;
     context.onOutcome?.(outcome);
     return outcome;
-  } catch (error) {
+  } catch {
     const outcome: OverlayFrameOutcome = {
-      note: `这一帧处理失败：${String(error)}`,
+      note: '这一帧未能读取，请回到牌桌后再点悬浮球。',
       applied: false,
       handSize: 0,
     };
-    await pushOverlayText({ collapsed: outcome.note, expanded: outcome.note, warning: '' });
+    if (!await pushOverlayText(overlayTextForOutcome(outcome), { frameId: frame.frameId, pauseAuto: true })) return null;
     context.onOutcome?.(outcome);
     return outcome;
   } finally {
@@ -190,12 +256,20 @@ export const confirmOverlaySlots = async (
   slots: ScreenshotTile[],
   context: OverlayFlowContext,
   gap?: HandGap,
+  review: OverlayReview = {},
 ): Promise<OverlayFrameOutcome> => {
   const outcome = buildOverlayOutcome(
-    readStoredEntry(context.mode), context.mode, tilesFromScreenshot(slots), context.lang, 'game', slots, gap,
+    context.previous === undefined ? readStoredEntry(context.mode) : context.previous,
+    context.mode, tilesFromScreenshot(slots), context.lang, 'game', slots, gap, review,
   );
-  if (outcome.applied) storeVerifiedGameGlyphs(slots);
-  await pushOverlayText(overlayTextForOutcome(outcome));
+  if (outcome.applied) {
+    storeVerifiedGameGlyphs(slots);
+    const selected = review.river?.filter(s => s.included && s.key) ?? [];
+    if (selected.length) rememberRiver(selected);
+    outcome.previous = outcome.state;
+    outcome.change = undefined;
+  }
+  await pushOverlayText(overlayTextForOutcome(outcome), { pauseAuto: true });
   context.onOutcome?.(outcome);
   return outcome;
 };

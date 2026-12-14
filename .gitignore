@@ -40,4 +40,7 @@ real-table-eval*/
 # Local exported YOLO weights and provenance; reviewed redistribution requires a separate commit
 android/app/src/main/assets/mahjong_detector.onnx
 android/app/src/main/assets/mahjong_detector.json
+android/app/src/debug/assets/mahjong_detector.onnx
+android/app/src/debug/assets/mahjong_detector.json
+android/app/src/debug/assets/third_party_notices.md
 *.pt

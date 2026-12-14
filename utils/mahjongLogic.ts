@@ -77,17 +77,56 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
   const focus = voidInHand ? hand.filter(t => t.suit !== voidSuit) : hand;
   // Use the same playable tiles for the headline and each proposed improvement.
   const shanten = isWinning ? -1 : Math.max(0, calculateShanten(focus, melds, mode));
-  const describeWaits = (tiles: Tile[]) => tiles.map(tile => ({
+  // Only stable facts carry over to a hypothetical win. Last-tile and kong
+  // events, even if recorded for an earlier hand, must be checked anew.
+  const scoreWait = (before: Tile[], tile: Tile, discarded?: Tile) => {
+    const completed = [...before, tile];
+    const ctx = { winningTile: tile, seatWind: state.seatWind, roundWind: state.roundWind,
+      discards: discarded ? [...discards, discarded] : discards };
+    const draw = calculateMCRTotalFan(completed, melds, 'selfDraw', ctx);
+    const claim = calculateMCRTotalFan(completed, melds, 'claim', ctx);
+    return {
+      selfDraw: { confirmedFan: draw.confirmedFan, eligibility: draw.eligibility },
+      claim: { confirmedFan: claim.confirmedFan, eligibility: claim.eligibility },
+      missingContext: draw.missingContext.map(gap => MCR_CONTEXT_LABELS[gap][lang]),
+    };
+  };
+  const describeWaits = (tiles: Tile[]): AnalysisResult['waitingTiles'] => tiles.map(tile => ({
     tile, remaining: Math.max(0, 4 - (used.get(getTileKey(tile.suit, tile.value)) ?? 0)),
     probability: zh ? '未见张数，非摸牌概率' : 'Unseen copies, not draw probability',
   }));
   let waitingTiles = !hasVoid && hand.length + melds.length * 3 === 13
     ? describeWaits(calculateWaitingTiles(hand, melds, mode, voidSuit)) : [];
   const isReady = !isWinning && waitingTiles.some(w => w.remaining > 0);
+  if (mode === GameMode.MCR) {
+    for (const wait of waitingTiles) {
+      if (wait.remaining > 0) wait.mcr = scoreWait(hand, wait.tile);
+    }
+  }
   // 14张打牌建议由现有规则效率评分提供；13张不是弃牌回合。
   // 国标若仅结构成牌而8番尚未确认，可另外提供“继续打”的备选参考。
-  let discard = !isWinning ? calculateBestDiscard(hand, melds, discards, lang, mode, voidSuit) : undefined;
-  if (discard) waitingTiles = describeWaits(discard.waitingTiles);
+  const chooseDiscard = () => {
+    // 每条弃牌路线有自己的待牌对象。排序找到首个达标待牌即停止，
+    // 这里只补算主选路线中尚未检查的待牌。
+    const scored = new Map<Tile, ReturnType<typeof scoreWait>>();
+    const choice = calculateBestDiscard(hand, melds, discards, lang, mode, voidSuit,
+      mode === GameMode.MCR ? (before, tile, discarded) => {
+        const score = scoreWait(before, tile, discarded);
+        scored.set(tile, score);
+        return score.selfDraw.eligibility === 'met' || score.claim.eligibility === 'met';
+      } : undefined);
+    if (!choice?.waitingTiles.length) return choice;
+    waitingTiles = describeWaits(choice.waitingTiles);
+    if (mode === GameMode.MCR) {
+      const before = hand.slice();
+      before.splice(hand.indexOf(choice.tile), 1);
+      for (const wait of waitingTiles) {
+        if (wait.remaining > 0) wait.mcr = scored.get(wait.tile) ?? scoreWait(before, wait.tile, choice.tile);
+      }
+    }
+    return choice;
+  };
+  let discard = !isWinning ? chooseDiscard() : undefined;
 
   const improvingDraws: NonNullable<AnalysisResult['improvingDraws']> = [];
   let improvingDrawsNote: string | undefined;
@@ -159,9 +198,8 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
     contextPending = result.missingContext.length > 0;
     if (result.eligibility !== 'met') {
       // “形状已和”不代表国标可起和；不足8番/资料待核时提供继续打的参考。
-      discard = calculateBestDiscard(hand, melds, discards, lang, mode, voidSuit);
+      discard = chooseDiscard();
       if (discard) {
-        waitingTiles = describeWaits(discard.waitingTiles);
         warnings.push(zh ? '8番未确认：弃牌建议只作为继续打的备选，请先核对起和条件'
           : '8-fan eligibility unconfirmed: discard is a continuation option; check win eligibility first');
       }
@@ -182,8 +220,9 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
   if (wallCount !== null && wallCount <= 10) warnings.push(zh ? (wallCount ? '牌墙将尽' : '牌墙已空') : (wallCount ? 'Wall nearly empty' : 'Wall is empty'));
   const status = isWinning ? 'completeShapeScoreUnverified' : deadWait ? 'deadWait' : isReady ? 'ready' : 'notReady';
   return { mode, status, isReady, isWinning, shanten, waitingTiles, suggestions, scoreNote, mcrEligibility,
-    bestDiscard: discard && { tile: discard.tile, reason: hasVoid ? (zh ? '优先打定缺花色' : 'Discard void suit first') : discard.reason,
-      ukeire: discard.ukeire, ukeireTiles: discard.ukeireTiles },
+    bestDiscard: discard && { tile: discard.tile, reason: hasVoid && discard.ukeire > 0 ? (zh ? '优先打定缺花色' : 'Discard void suit first') : discard.reason,
+      shantenAfter: discard.shanten, ukeire: discard.ukeire, ukeireTiles: discard.ukeireTiles },
+    alternativeDiscard: !isWinning ? discard?.alternative : undefined,
     improvingDraws: effectiveTiles === 13
       ? improvingDraws.filter((draw, index) => draw.completesHand || index < 8) : undefined,
     improvingDrawsNote,

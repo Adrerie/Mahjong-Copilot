@@ -2,7 +2,6 @@ package com.karislin.mahjong;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
 import android.graphics.Color;
 import android.os.SystemClock;
 import android.util.Base64;
@@ -22,10 +21,12 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 
 /** Optional, strictly local detector: no camera, external file or screen-capture permission. */
@@ -36,6 +37,7 @@ public class RealTableDetectorPlugin extends Plugin {
     private OrtEnvironment environment;
     private String inputName;
     private JSONArray classes;
+    private FloatBuffer input;
 
     private static byte[] read(InputStream stream) throws Exception {
         try (InputStream in = stream; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
@@ -52,7 +54,9 @@ public class RealTableDetectorPlugin extends Plugin {
             byte[] manifestBytes = read(getContext().getAssets().open("mahjong_detector.json"));
             JSONObject metadata = new JSONObject(new String(manifestBytes, java.nio.charset.StandardCharsets.UTF_8));
             JSONArray labels = metadata.getJSONArray("classes");
-            if (labels.length() != 37) throw new IllegalStateException("Expected 37-class detector");
+            if (labels.length() != 37 && labels.length() != 42) {
+                throw new IllegalStateException("Expected Mahjong-YOLO or AR42 labels");
+            }
             byte[] bytes = read(getContext().getAssets().open("mahjong_detector.onnx"));
             OrtEnvironment env = OrtEnvironment.getEnvironment();
             OrtSession.SessionOptions options = new OrtSession.SessionOptions();
@@ -90,9 +94,10 @@ public class RealTableDetectorPlugin extends Plugin {
     }
 
     private static class Detection {
-        final int label;
+        final int label, anchor;
         final float score, x1, y1, x2, y2;
-        Detection(int label, float score, float x1, float y1, float x2, float y2) {
+        Detection(int anchor, int label, float score, float x1, float y1, float x2, float y2) {
+            this.anchor = anchor;
             this.label = label; this.score = score;
             this.x1 = x1; this.y1 = y1; this.x2 = x2; this.y2 = y2;
         }
@@ -112,49 +117,53 @@ public class RealTableDetectorPlugin extends Plugin {
         return union <= 0 ? 0 : intersection / union;
     }
 
-    private JSONArray infer(Bitmap source, float minScore) throws Exception {
+    private JSONArray infer(Bitmap source, boolean reviewPhoto) throws Exception {
+        final float minScore = reviewPhoto ? 0.10f : 0.22f;
         final int imageSize = 640, width = source.getWidth(), height = source.getHeight();
         float scale = Math.min(imageSize / (float) width, imageSize / (float) height);
         int resizedW = Math.max(1, Math.round(width * scale));
         int resizedH = Math.max(1, Math.round(height * scale));
         int left = (imageSize - resizedW) / 2, top = (imageSize - resizedH) / 2;
+        final int plane = imageSize * imageSize;
+        int[] pixels = new int[plane];
+        if (resizedW != imageSize || resizedH != imageSize) Arrays.fill(pixels, Color.rgb(114, 114, 114));
         Bitmap resized = Bitmap.createScaledBitmap(source, resizedW, resizedH, true);
-        Bitmap letterboxed = Bitmap.createBitmap(imageSize, imageSize, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(letterboxed);
-        canvas.drawColor(Color.rgb(114, 114, 114));
-        canvas.drawBitmap(resized, left, top, null);
-        if (resized != source) resized.recycle();
-        int[] pixels = new int[imageSize * imageSize];
-        letterboxed.getPixels(pixels, 0, imageSize, 0, 0, imageSize, imageSize);
-        letterboxed.recycle();
-        int plane = imageSize * imageSize;
-        float[] input = new float[plane * 3];
-        for (int i = 0; i < plane; i++) {
-            int argb = pixels[i];
-            input[i] = Color.red(argb) / 255f;
-            input[plane + i] = Color.green(argb) / 255f;
-            input[plane * 2 + i] = Color.blue(argb) / 255f;
+        try {
+            resized.getPixels(pixels, top * imageSize + left, imageSize, 0, 0, resizedW, resizedH);
+        } finally {
+            if (resized != source) resized.recycle();
         }
         float[][][] output;
-        // A cached session is protected because repeated WebView requests may overlap.
+        // The native input buffer and session are shared by the photo and its optional crop pass.
         synchronized (lock) {
-            try (OnnxTensor tensor = OnnxTensor.createTensor(environment, FloatBuffer.wrap(input),
-                     new long[]{1, 3, 640, 640});
+            if (input == null) {
+                input = ByteBuffer.allocateDirect(plane * 3 * Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            }
+            input.clear();
+            float[] channel = new float[plane];
+            for (int shift = 16; shift >= 0; shift -= 8) {
+                for (int i = 0; i < plane; i++) channel[i] = ((pixels[i] >>> shift) & 255) / 255f;
+                input.put(channel);
+            }
+            input.flip();
+            try (OnnxTensor tensor = OnnxTensor.createTensor(environment, input, new long[]{1, 3, imageSize, imageSize});
                  OrtSession.Result result = session.run(Collections.singletonMap(inputName, tensor))) {
                 output = (float[][][]) result.get(0).getValue();
             }
         }
         if (output.length != 1) throw new IllegalStateException("Unexpected detection batch");
         float[][] raw = output[0];
-        boolean channelsFirst = raw.length == 41;
-        if (!channelsFirst && (raw.length == 0 || raw[0].length != 41))
+        final int classCount = classes.length();
+        final int channels = 4 + classCount;
+        boolean channelsFirst = raw.length == channels;
+        if (!channelsFirst && (raw.length == 0 || raw[0].length != channels))
             throw new IllegalStateException("Unexpected detector layout");
         int count = channelsFirst ? raw[0].length : raw.length;
         List<Detection> candidates = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             int bestClass = -1;
             float best = minScore;
-            for (int c = 0; c < 37; c++) {
+            for (int c = 0; c < classCount; c++) {
                 float score = channelsFirst ? raw[c + 4][i] : raw[i][c + 4];
                 if (score > best) { best = score; bestClass = c; }
             }
@@ -169,7 +178,7 @@ public class RealTableDetectorPlugin extends Plugin {
             float x2 = clamp((cx + bw / 2f - left) / scale / width, 1f);
             float y2 = clamp((cy + bh / 2f - top) / scale / height, 1f);
             if (x2 <= x1 || y2 <= y1) continue;
-            candidates.add(new Detection(bestClass, best, x1, y1, x2, y2));
+            candidates.add(new Detection(i, bestClass, best, x1, y1, x2, y2));
         }
         candidates.sort((a,b) -> Float.compare(b.score, a.score));
         List<Detection> chosen = new ArrayList<>();
@@ -189,6 +198,30 @@ public class RealTableDetectorPlugin extends Plugin {
             JSObject item = new JSObject();
             item.put("label", classes.getString(d.label));
             item.put("confidence", d.score);
+            if (reviewPhoto) {
+                // Rank only surviving anchors. These scores never enter NMS or automatic reads.
+                int[] ids = {d.label, -1, -1};
+                float[] scores = {d.score, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
+                for (int c = 0; c < classCount; c++) {
+                    if (c == d.label) continue;
+                    float score = channelsFirst ? raw[c + 4][d.anchor] : raw[d.anchor][c + 4];
+                    if (!Float.isFinite(score)) continue;
+                    if (score > scores[1]) {
+                        ids[2] = ids[1]; scores[2] = scores[1];
+                        ids[1] = c; scores[1] = score;
+                    } else if (score > scores[2]) {
+                        ids[2] = c; scores[2] = score;
+                    }
+                }
+                JSONArray ranked = new JSONArray();
+                for (int rank = 0; rank < ids.length && ids[rank] >= 0; rank++) {
+                    JSObject choice = new JSObject();
+                    choice.put("label", classes.getString(ids[rank]));
+                    choice.put("confidence", scores[rank]);
+                    ranked.put(choice);
+                }
+                item.put("topClasses", ranked);
+            }
             item.put("x1", d.x1);
             item.put("y1", d.y1);
             item.put("x2", d.x2);
@@ -221,9 +254,10 @@ public class RealTableDetectorPlugin extends Plugin {
                 long start = SystemClock.elapsedRealtime();
                 // The photo editor can show faint boxes as unknowns for manual review.
                 // Never promote them to automatic game-overlay readings.
-                JSONArray boxes = infer(photo, call.getBoolean("reviewPhoto", false) ? 0.10f : 0.22f);
+                JSONArray boxes = infer(photo, call.getBoolean("reviewPhoto", false));
                 JSObject response = new JSObject();
                 response.put("detections", boxes);
+                response.put("classes", classes.length());
                 response.put("width", photo.getWidth());
                 response.put("height", photo.getHeight());
                 response.put("elapsedMs", SystemClock.elapsedRealtime() - start);

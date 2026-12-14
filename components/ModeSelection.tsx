@@ -20,7 +20,7 @@ const ModeSelection: React.FC<Props> = ({ onSelect, lang }) => {
       
       <div className="mb-12 text-center shrink-0">
         <div className="inline-block bg-[#CCFF00] px-4 py-1 rounded-full border-2 border-black shadow-neu-sm mb-4 transform -rotate-2">
-            <span className="font-black text-xs tracking-widest uppercase">AI Assistant</span>
+            <span className="font-black text-xs tracking-widest uppercase">{lang === 'zh' ? '麻将助手' : 'Mahjong assistant'}</span>
         </div>
         <h1 className="text-5xl font-black text-[#1A237E] mb-2 tracking-tight">
           Mahjong<br/><span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-purple-600">Copilot</span>
@@ -63,10 +63,10 @@ const ModeSelection: React.FC<Props> = ({ onSelect, lang }) => {
         </button>
       </div>
 
-      <div className="mt-16 text-gray-400 font-mono text-xs text-center">
-        <p>Fresh Dopamine UI</p>
-        <p className="opacity-50">v2.0.0</p>
-      </div>
+      <p className="mt-10 text-slate-600 text-sm text-center">
+        {lang === 'zh' ? '选择玩法，录入手牌或选截图，看进张和出牌建议。'
+          : 'Choose a game, then enter tiles or select a screenshot for advice.'}
+      </p>
     </div>
   );
 };
