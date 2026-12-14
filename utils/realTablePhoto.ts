@@ -1,6 +1,6 @@
 import { keyFromModelLabel, tableCandidates, tableDetector, uncertainDetection, type DetectionClass, type RawDetection, type TableCandidate } from './realTableDetector';
 import { FACE_HEIGHT, FACE_WIDTH, possibleDotPair, extendFace, faceCorners, frontRow, hasFourBambooMark, hasSevenBambooMark, printedMark,
-  rectifyFace, restoreDotFaces, turnCorners, rowForCrops, fitsOneFace } from './realTableFaces';
+  rectifyFace, restoreDotFaces, turnCorners, rowForCrops, fitsOneFace, sideColumn } from './realTableFaces';
 import { faceInk, matchTableFace, type FaceMatch, type TableSample } from './realTableReferences';
 
 export type Region = 'unassigned' | 'hand' | 'river' | 'ignore';
@@ -9,7 +9,7 @@ export interface ReviewedBox extends TableCandidate {
   manual?: boolean;
   region: Region;
   key: string | null;
-  split?: boolean;
+  reframed?: boolean;
   corrected?: boolean;
   preview: string;
   ink: string;
@@ -124,7 +124,7 @@ function splitDots(box: ReviewedBox, neighbour: ReviewedBox, cell: number, readi
   const halves = [left, right].map((r, i) => {
     const part = { ...r, x1: i ? mid : box.x1, x2: i ? box.x2 : mid, y1: box.y1, y2: box.y2 };
     const crop = cropFace(image, faceCorners(image, part, []), part.label, tile);
-    return { ...part, ...crop, key: 'p1', split: true, id: box.id, region: box.region };
+    return { ...part, ...crop, key: 'p1', reframed: true, id: box.id, region: box.region };
   });
   const reference = [{ key: 'p1', ink: neighbour.ink }];
   if (halves.every(b => (matchTableFace(b.ink, reference)?.similarity ?? 0) >= .80)) return halves;
@@ -191,6 +191,59 @@ function paintRow(sheet: CanvasRenderingContext2D, photo: HTMLCanvasElement, row
   sheet.drawImage(photo, 0, 0);
   sheet.restore();
   return (box: RawDetection) => transform.transformPoint(center(box));
+}
+
+/** Use the spare strip above the front row. The inverse transform keeps
+ * the tilted corners for the crop and the face centre for tap targets. */
+function paintColumn(sheet: CanvasRenderingContext2D, photo: HTMLCanvasElement, image: ImageData, boxes: ReviewedBox[]) {
+  const column = sideColumn(image, boxes);
+  if (!column) return;
+  const { x, top, bottom, size, lean, slant, group } = column;
+  const sy = (x > image.width/2 ? 80 : -80)/size, sx = sy*4/3;
+  sheet.save();
+  sheet.beginPath();
+  sheet.rect(4, 428, 632, 98);
+  sheet.clip();
+  sheet.translate(320, 477);
+  sheet.transform(-slant*sx, -sy, sx, lean*sy, 0, 0);
+  sheet.translate(-x, -(top+bottom)/2);
+  const inverse = sheet.getTransform().inverse();
+  sheet.drawImage(photo, 0, 0);
+  sheet.restore();
+  const point = (u: number, v: number): [number, number] => {
+    const p = inverse.transformPoint({ x: u*640, y: v*640 });
+    return [p.x, p.y];
+  };
+  return { group, top, bottom, size, point };
+}
+
+function reviewColumn(column: NonNullable<ReturnType<typeof paintColumn>>, detections: RawDetection[],
+                      image: ImageData, tile: CanvasRenderingContext2D, boxes: ReviewedBox[], rowIds: number[]) {
+  const { group, top, bottom, size, point } = column;
+  const hand = rowIds.map(i => boxes[i]);
+  if (group.some(b => !boxes.includes(b) || hand.includes(b))) return;
+  const other = boxes.filter(b => !group.includes(b));
+  const reads: ReviewedBox[] = [];
+  for (const b of tableCandidates(detections)) {
+    const key = keyFromModelLabel(b.label);
+    if (!key || b.confidence < .60 || uncertainDetection(b) || Math.abs((b.y1+b.y2)*320-477) > 16) continue;
+    const [x, y] = point((b.x1+b.x2)/2, (b.y1+b.y2)/2);
+    if (y < top-.5*size || y > bottom+.5*size) continue;
+    const corners: ReviewedBox['corners'] = [point(b.x1,b.y1), point(b.x2,b.y1), point(b.x2,b.y2), point(b.x1,b.y2)];
+    const w = Math.abs(corners[3][0]-corners[0][0]), h = Math.abs(corners[1][1]-corners[0][1]);
+    if (w < .65*size || w > 1.25*size || h < .2*size || h > size ||
+        corners.some(([u,v]) => u < 0 || v < 0 || u >= image.width || v >= image.height)) continue;
+    if (other.some(o => x >= o.x1*image.width && x <= o.x2*image.width && y >= o.y1*image.height && y <= o.y2*image.height)) return;
+    reads.push({ ...b, ...cropFace(image, corners, b.label, tile),
+      x1: (x-w/2)/image.width, x2: (x+w/2)/image.width, y1: (y-h/2)/image.height, y2: (y+h/2)/image.height,
+      key, reframed: true, region: 'unassigned', id: 0 });
+  }
+  // Require a one-to-one match in vertical order. A single wide detection
+  // between two neighbours must not replace them both.
+  reads.sort((a, b) => a.y1+a.y2-b.y1-b.y2);
+  if (reads.length !== group.length || group.some((b, i) =>
+    Math.abs(reads[i].y1+reads[i].y2-b.y1-b.y2)*image.height > size)) return;
+  group.forEach((b, i) => { boxes[b.id] = { ...reads[i], id: b.id }; });
 }
 
 function reviewRow(
@@ -296,7 +349,10 @@ export async function readTablePhoto(file: File, preview?: (photo: string) => vo
   }
   if (sheet) {
     try {
-      const project = first.classes === 42 && weak.length <= 40 && row.length >= 6
+      const usedCells = wide ? cell+2 : weak.length;
+      const column = first.classes === 42 && usedCells <= 32 && row.length >= 6
+        ? paintColumn(sheet, ctx.canvas, image, boxes.filter(b => !rowIds.includes(b.id) && keyFromModelLabel(b.label))) : null;
+      const project = first.classes === 42 && usedCells <= 40 && row.length >= 6
         ? paintRow(sheet, ctx.canvas, row) : null;
       const second = await tableDetector.detect({ image: sheet.canvas.toDataURL() });
       secondMs = second.elapsedMs;
@@ -317,6 +373,7 @@ export async function readTablePhoto(file: File, preview?: (photo: string) => vo
           rowIds = frontRow(boxes.filter(b => keyFromModelLabel(b.label))).map(b => b.id);
         }
       }
+      if (column) reviewColumn(column, second.detections, image, tile, boxes, rowIds);
     } catch {
       // The original candidates stay editable even if the optional reread fails.
     }
@@ -328,7 +385,7 @@ export async function readTablePhoto(file: File, preview?: (photo: string) => vo
       b.mark = b.key = 's4';
     }
   }
-  const clearFaces = boxes.filter(b => b.key && b.ink && b.confidence >= .55 &&
+  const clearFaces = boxes.filter(b => !b.reframed && b.key && b.ink && b.confidence >= .55 &&
     !uncertainDetection(b) && b.key === keyFromModelLabel(b.label));
   for (const box of boxes) {
     if (box.key) continue;

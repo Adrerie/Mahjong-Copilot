@@ -80,6 +80,52 @@ export function possibleDotPair<T extends RawDetection>(image: Pick<PhotoPixels,
   }
 }
 
+/** Find a short stack of weak, similarly sized side faces. Exclude the
+ * central pile and do not extend a run across gaps or a confident tile. */
+export function sideColumn<T extends RawDetection>(image: PhotoPixels, boxes: T[]) {
+  const { width: w, height: h, data } = image;
+  const sides = boxes.filter(b => Math.abs(cx(b)-.5) > .25 && width(b)*w >= 20);
+  let group: T[] = [];
+  for (const b of sides) {
+    const size = width(b)*w;
+    const column = sides.filter(c => Math.abs(cx(b)-cx(c)) < .35*width(b) &&
+      Math.abs(width(c)-width(b)) < .25*width(b) && height(c)*h > .4*size && height(c)*h < 1.35*size)
+      .sort((a, b) => cy(a)-cy(b));
+    if (column.length < 4 || column.length <= group.length || column.some(c => c.confidence >= .6)) continue;
+    const span = (cy(column.at(-1)!)-cy(column[0]))*h;
+    if (span < 1.5*size || span > 3.5*size ||
+        column.some((c, i) => i && (cy(c)-cy(column[i-1]))*h > size)) continue;
+    group = column;
+  }
+  if (!group.length) return;
+  const first = group[0], last = group.at(-1)!;
+  const top = cy(first)*h, bottom = cy(last)*h, left = cx(first)*w;
+  const size = median(group.map(width))*w;
+  const lean = (cx(last)*w-left)/(bottom-top);
+  if (Math.abs(lean) > .35) return;
+  // Project brightness along possible face edges. The clearest changes
+  // between successive lines give the tilt, independently of the column axis.
+  let slant = 0, best = 0;
+  for (let k = -9; k <= 9; k++) {
+    let previous = 0, contrast = 0;
+    for (let y = top; y < bottom; y++) {
+      let total = 0;
+      for (let j = -10; j <= 10; j++) {
+        const dx = j*size*.04;
+        const x0 = Math.round(clamp(left+(y-top)*lean+dx, w-1));
+        const y0 = Math.round(clamp(y+dx*k/10, h-1));
+        const p = (y0*w+x0)*4;
+        total += data[p]+2*data[p+1]+data[p+2];
+      }
+      if (y > top) contrast += Math.abs(total-previous);
+      previous = total;
+    }
+    if (contrast > best) { slant = k/10; best = contrast; }
+  }
+  if (!best) return;
+  return { group, top, bottom, size, lean, slant, x: (left+cx(last)*w)/2 };
+}
+
 /**
  * A touching row has a measurable pitch, even when the detector's bounding rectangles overlap.
  * Follow it to remove roll, then locate the two sloping seams on the light tile surface.

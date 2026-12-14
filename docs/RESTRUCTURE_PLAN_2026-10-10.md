@@ -871,14 +871,14 @@ Lenovo TB710FU、Android 16，同签名覆盖安装 Debug APK。先用系统选�
 | 环境和模型 | 照片 | 命中框 | 读对 | 无牌名 | 错名 | 漏框 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | 开发机 Nano | 原 10 图 | 141 | 124/145 | 8 | 9 | 4 |
-| 开发机、模拟器各自的 42 类版 | 原 10 图 | 142 | 136/145 | 4 | 2 | 3 |
+| 开发机、模拟器各自的 42 类版 | 原 10 图 | 143 | 142/145 | 0 | 1 | 2 |
 | 开发机 Nano | 新 11 图 | 189 | 159/196 | 16 | 14 | 7 |
 | 开发机、模拟器各自的 42 类版 | 新 11 图 | 195 | 194/196 | 1 | 0 | 1 |
 
-- 原 4 副独立整手读对从 2/4 到 4/4，另两张斜拍或截边图的本人前排也均读对。多排需要用户确认归属。Set3 读对暗手 10 张及另摆的 3 张一筒，后者不自动计入。斜排裁片复读和宽框检查共用一次推理。保留印纹证据不足的问号，补牌可点照片定位，旋转保留已选牌名。
-- 原图剩余两张错名为 959771 右侧一筒误为九筒、756647 边缘六万误为五万，模拟器均标了问号。新图剩余两张为无印纹白板，一张待认、一张漏框。背面朝上也可能是白色，不据此补牌。
-- 开发机 Chromium 加本地 ONNX Runtime，21 图处理耗时中位数为 Nano 339 ms、42 类版 220 ms。两批在不同负载下运行。Android 14 x86_64 两核模拟器中，用本机文件输入框交给实际 WebView 与原生 ONNX 的 19 张，从选中文件到核对界面更新中位 2.21 秒，范围 1.09–6.66 秒。另两张经系统选图器实测，13 张示例约 4.2 秒显示结果，提示十三幺潜力、3 向听。13yao 两排共 14 张约 2.8 秒，确认后 88 番。两次分析均能撤销。模拟器耗时不能外推到 TB710FU。
-- [Mahjong-YOLO Medium](https://github.com/nikmomo/Mahjong-YOLO/tree/main/models/medium) 在新 11 图直接检测读对 158/196，开发机中位 1118 ms。沿用 84 个有参考的单牌，冻结 [MobileNetV3-Small](https://huggingface.co/timm/mobilenetv3_small_100.lamb_in1k) 读对 60 个，DINOv2-Small 67 个，原检测器 69 个。未引入新推理框架。
+- 原 4 副独立整手读对从 2/4 到 4/4，另两张斜拍或截边图的本人前排也均读对。多排需要用户确认归属。Set3 读对暗手 10 张及另摆的 3 张一筒，后者不自动计入。斜排裁片复读、宽框检查和侧排校正共用一次额外推理。保留印纹证据不足的问号，补牌可点照片定位，旋转保留已选牌名。
+- 959771 前排 13 张全对。右侧 6 张由印纹估算倾斜方向，把整列转正后重读，一筒和二筒各 3 张都读对，全部标问号并保持待选。复读框无法逐个对应时保留原框。684503 侧面漏两张一万，756647 边缘六万误为五万，模拟器标了问号。新图剩余两张为无印纹白板，一张待认、一张漏框。背面朝上也可能是白色，不据此补牌。
+- 开发机 Chromium 加本地 ONNX Runtime，21 图处理耗时中位数为 Nano 339 ms、42 类版 220 ms。两批在不同负载下运行。Android 14 x86_64 两核模拟器中，用本机文件输入框交给实际 WebView 与原生 ONNX 的 19 张，从选中文件到核对界面更新中位 2.21 秒，范围 1.09–6.87 秒。另两张经系统选图器实测，13 张示例约 4.2 秒显示结果，提示十三幺潜力、3 向听。13yao 两排共 14 张约 2.8 秒，确认后 88 番。两次分析均能撤销。模拟器耗时不能外推到 TB710FU。
+- [Mahjong-YOLO Medium](https://github.com/nikmomo/Mahjong-YOLO/tree/main/models/medium) 在新 11 图直接检测读对 158/196，开发机中位 1118 ms。沿用 84 个有参考的单牌，冻结 [MobileNetV3-Small](https://huggingface.co/timm/mobilenetv3_small_100.lamb_in1k) 读对 60 个，[MobileCLIP-S0](https://huggingface.co/apple/mobileclip_s0_timm) 的 512 维图像特征读对 64 个，DINOv2-Small 67 个，原检测器 69 个。MobileCLIP 和 DINOv2 都错读了 959771 侧面的 3 张一筒，优先改善视角校正。未引入新推理框架。
 
 #### 截图、悬浮窗与出牌
 
@@ -888,7 +888,7 @@ Lenovo TB710FU、Android 16，同签名覆盖安装 Debug APK。先用系统选�
 
 #### 外部规则和现成策略对照
 
-- 在 [清宁雅集国标算番](https://imahjong.io/zh/calculator/) 输入 13 手牌，东圈东家、无花、无特殊事件，分别点和、自摸。原有 20 个总番相符，6 个组合龙结果漏番。参考 [国标规则](https://www.mindmahjong.com/adobe/MCR2021.pdf#page=24) 和 [MahjongGB](https://github.com/ailab-pku/PyMahjongGB/blob/master/MahjongGB/mahjong-algorithm/fan_calculator.cpp#L1870-L2052) 处理余下一副和将后，26 个总番均相符。例如 `147m258p369s111m2s` 和二条，点和 19、自摸 21，计四归一、幺九刻和单钓将。国标待牌分别计算自摸和点和是否可达 8 番，未确认的事件不代填。
+- 在 [清宁雅集国标算番](https://imahjong.io/zh/calculator/) 输入 13 组手牌，东圈东家、无花、无特殊事件，分别点和、自摸。原有 20 个总番相符，6 个组合龙结果漏番。参考 [国标规则](https://www.mindmahjong.com/adobe/MCR2021.pdf#page=24) 和 [MahjongGB](https://github.com/ailab-pku/PyMahjongGB/blob/master/MahjongGB/mahjong-algorithm/fan_calculator.cpp#L1870-L2052) 处理余下一副和将后，26 个总番均相符。例如 `147m258p369s111m2s` 和二条，点和 19、自摸 21，计四归一、幺九刻和单钓将。国标待牌分别计算自摸和点和是否可达 8 番，未确认的事件不代填。
 - [四川计算器](https://mahjchina.com/zh-cn/calculators/sichuan/) 试了普通和、未清定缺、对对和、清七对。前 3 手相符。`11224455778899m` 对方封顶 8 倍，应用按 [Hi8 示例规则](https://hi8.com/g/sichuanmajiang/guize) 封顶 16 倍，保留房规差异。[普通型效率计算器](https://mahjong.download/zh-tw/tools/shanten-calculator) 关闭七对及十三幺后，两手的进张数与本机相符，`12456799m234678p` 打一万听三万 4 张，`1234589m2234567p` 打二筒有 9 种 29 张。
 - 本地试用两份 [Mashiro](https://github.com/Legitimity/botzone-mahjong-model/tree/main/Mashiro) 权重，4 个构造的国标首巡局面中，两份权重选牌相同，与应用 1 手同选、1 手进张相同、2 手结构进张较少。[四川 DAgger](https://github.com/JiaQing-Joaquin/sichuan-mahjong-ai/blob/main/checkpoints/sl_dagger.pt) 两手开局同选。样本不能判断胜率，继续用现有规则，优先可确认起和的听口，展示另一种合法弃牌和未见张数。
 

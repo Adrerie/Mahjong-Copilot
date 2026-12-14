@@ -19,7 +19,7 @@ import { formatOverlayAnalysis, formatPhotoPanel } from '../utils/overlayFormatt
 import { buildOverlayOutcome, overlayTextForOutcome, tilesFromScreenshot } from '../utils/overlayController';
 import { handKeysFromDetections, keyFromModelLabel, tableCandidates } from '../utils/realTableDetector';
 import { frontRow, FACE_WIDTH, FACE_HEIGHT, rectifyFace, turnCorners, printedMark, restoreDotFaces,
-  hasFourBambooMark, hasSevenBambooMark, extendFace, fitsOneFace, possibleDotPair, rowForCrops } from '../utils/realTableFaces';
+  hasFourBambooMark, hasSevenBambooMark, extendFace, fitsOneFace, possibleDotPair, rowForCrops, sideColumn } from '../utils/realTableFaces';
 import { faceInk, addTableSamples, matchTableFace } from '../utils/realTableReferences';
 import { manualBounds, photoKey, readInCell, samePhotoMatch, scaledPhotoChoices, unpadDetection } from '../utils/realTablePhoto';
 import { locateRiverFaces } from '../utils/gameRiver';
@@ -1521,6 +1521,24 @@ test('实拍印纹区分一万与二万、白板与无字牌背', () => {
   assert.equal(hasFourBambooMark(data), true);
   for (const y of [6, 38]) stroke(21, y, 6, 18, [32, 100, 58]);
   assert.equal(hasFourBambooMark(data), false);
+});
+
+test('侧排从印纹估计倾斜方向，忽略中央散牌、空白面及已有清晰读数的列', () => {
+  const width = 320, height = 260;
+  const data = new Uint8ClampedArray(width*height*4).fill(245);
+  const photo = { width, height, data };
+  const column = [60, 85, 110, 135].map(y => ({
+    x1: 260/width, x2: 300/width, y1: (y-14)/height, y2: (y+14)/height, label: '4p', confidence: .22,
+  }));
+  assert.equal(sideColumn(photo, column), undefined);
+  for (let x = 260; x < 300; x++) for (let y = 40; y < 160; y++) {
+    if ((y - Math.round(.4*(x-280))) % 25 === 0) data.fill(20, (y*width+x)*4, (y*width+x)*4+3);
+  }
+  const side = sideColumn(photo, column);
+  assert.equal(side?.slant, .4);
+  assert.equal(side?.lean, 0);
+  assert.equal(sideColumn(photo, column.map(b => ({ ...b, x1: .45, x2: .575 }))), undefined);
+  assert.equal(sideColumn(photo, [{ ...column[0], confidence: .9 }, ...column.slice(1)]), undefined);
 });
 
 test('横放二筒不能直接拆牌，只有相邻同尺寸一筒和候选冲突时才复读', () => {

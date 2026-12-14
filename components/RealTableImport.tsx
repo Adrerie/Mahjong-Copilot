@@ -16,7 +16,7 @@ const regions: Region[] = ['unassigned', 'hand', 'river', 'ignore'];
 const optionFor = (key: string | null) => TILE_OPTIONS.find(t => t.key === key);
 // A second label on the same detection can survive the photo reader's 0.10
 // threshold even when the main label looks strong. Show it for review only.
-const doubtful = (box: ReviewedBox) => !box.key || box.manual || box.split || uncertainDetection(box)
+const doubtful = (box: ReviewedBox) => !box.key || box.manual || box.reframed || uncertainDetection(box)
   || box.confidence < .55 || (box.topClasses?.[1]?.confidence ?? 0) >= .10
   || !!(box.secondRead && box.secondRead.confidence >= .60 && keyFromModelLabel(box.secondRead.label) !== box.key);
 const firstToCheck = (row: ReviewedBox[]) => (row.find(b => !b.key) ?? row.find(doubtful) ?? row[0])?.id ?? null;
