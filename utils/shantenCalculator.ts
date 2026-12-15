@@ -3,12 +3,12 @@ import { countTiles, countsToArray, indexToTile } from './tileHelpers';
 import { checkWinning, KNITTED_GROUPS, KNITTED_PERMUTATIONS } from './winningChecker';
 
 // Enumerate melds, incomplete groups, the pair, and unused tiles.
-const standardShanten = (input: number[], existing: number): number => {
+const standardShanten = (input: number[], existing: number, memo = new Map<string, number>()): number => {
   const tiles = [...input];
   const limit = 4 - existing;
-  const memo = new Map<string, number>();
   const search = (melds: number, groups: number, pair: number): number => {
-    const key = `${tiles.join(',')}|${melds}|${groups}|${pair}`;
+    // Fixed-length counts and group totals uniquely describe the remaining search.
+    const key = String.fromCharCode(...tiles, existing, melds, groups, pair);
     const cached = memo.get(key);
     if (cached !== undefined) return cached;
     const first = tiles.findIndex(c => c > 0);
@@ -52,11 +52,10 @@ export const calculateKokushiShanten = (tiles: number[]): number => {
  * 13张与待弃牌的14张使用同一基准，不把多出的待弃牌误算成一次摸牌。
  * 吃碰杠是锁定面子：不靠不允许副露，组合龙最多一副副露（顶掉那副顺子/刻子）。
  */
-const knittedSpecialShanten = (tiles: number[], melds: Meld[]): number | null => {
+const knittedSpecialShanten = (tiles: number[], melds: Meld[], best: number): number => {
+  if (best === 0 || melds.length > 1) return best;
   const locked = countsToArray(countTiles(melds.flatMap(meld => meld.tiles)));
   const distance = (matched: number) => 13 - melds.length * 3 - matched;
-  let best: number | null = null;
-  const keep = (value: number) => { best = best === null ? value : Math.min(best, value); };
 
   // 不靠：三色各取 147/258/369 中的一组，张张不同，加七种字牌（不允许副露）。
   if (melds.length === 0) {
@@ -64,11 +63,11 @@ const knittedSpecialShanten = (tiles: number[], melds: Meld[]): number | null =>
     const numbers = KNITTED_PERMUTATIONS.reduce((bestNumbers, permutation) => Math.max(bestNumbers,
       [0, 1, 2].reduce((matched, suit) => matched +
         KNITTED_GROUPS[permutation[suit]].filter(offset => tiles[suit * 9 + offset] > 0).length, 0)), 0);
-    keep(distance(numbers + honors));
+    best = Math.min(best, distance(numbers + honors));
   }
 
   // 组合龙：三色分别凑齐 147/258/369 共 9 张，其余是一副面子加一对将（最多一副副露）。
-  if (melds.length <= 1) {
+  if (best > 0) {
     const needSet = melds.length === 0;
     for (const permutation of KNITTED_PERMUTATIONS) {
       const rest = [...tiles];
@@ -79,10 +78,15 @@ const knittedSpecialShanten = (tiles: number[], melds: Meld[]): number | null =>
           required[suit * 9 + offset] = 1;
           if (rest[suit * 9 + offset] > 0) { rest[suit * 9 + offset] -= 1; matched += 1; }
         }));
+      // An incomplete knitted straight can add at most a pair and one more set.
+      // If even an exact fit cannot improve the current distance, skip its decompositions.
+      const maxSet = needSet ? 3 : 0;
+      if (distance(matched + 2 + maxSet) >= best) continue;
       for (let pair = 0; pair < 34; pair++) {
         if (locked[pair] + required[pair] + 2 > 4) continue;
+        const pairMatched = Math.min(2, rest[pair]);
+        if (distance(matched + pairMatched + maxSet) >= best) continue;
         const afterPair = [...rest];
-        const pairMatched = Math.min(2, afterPair[pair]);
         afterPair[pair] -= pairMatched;
         let setMatched = 0;
         if (needSet) {
@@ -99,14 +103,16 @@ const knittedSpecialShanten = (tiles: number[], melds: Meld[]): number | null =>
             }
           }
         }
-        keep(distance(matched + pairMatched + setMatched));
+        best = Math.min(best, distance(matched + pairMatched + setMatched));
+        if (best <= 0) return 0;
       }
     }
   }
-  return best === null ? null : Math.max(0, best);
+  return Math.max(0, best);
 };
 
-export const calculateShanten = (hand: Tile[], melds: Meld[], mode: GameMode = GameMode.MCR): number => {
+export const calculateShanten = (hand: Tile[], melds: Meld[], mode: GameMode = GameMode.MCR,
+  standardMemo?: Map<string, number>): number => {
   if (melds.length > 4) return 8;
   const tiles = countsToArray(countTiles(hand));
   if (checkWinning(tiles, melds.length, mode)) return -1;
@@ -122,17 +128,13 @@ export const calculateShanten = (hand: Tile[], melds: Meld[], mode: GameMode = G
       if (completes) return 0;
     }
   }
-  let result = standardShanten(tiles, melds.length);
+  let result = standardShanten(tiles, melds.length, standardMemo);
   if (melds.length === 0) {
     result = Math.min(result, Math.max(0, calculateQiDuiShanten(tiles)));
     if (mode === GameMode.MCR) result = Math.min(result, Math.max(0, calculateKokushiShanten(tiles)));
   }
   // 13 张以外的特殊型距离：不靠与组合龙按固定牌张数算，不再退回常规向听近似。
-  if (mode === GameMode.MCR) {
-    const knitted = knittedSpecialShanten(tiles, melds);
-    if (knitted !== null) result = Math.min(result, knitted);
-  }
-  return result;
+  return mode === GameMode.MCR ? knittedSpecialShanten(tiles, melds, result) : result;
 };
 
 export const calculateWaitingTiles = (hand: Tile[], melds: Meld[], mode: GameMode = GameMode.MCR, voidSuit: Suit | null = null): Tile[] => {

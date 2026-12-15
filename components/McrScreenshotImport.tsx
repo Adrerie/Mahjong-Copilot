@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { GameMode, Tile, Language } from '../types';
+import { GameMode, Tile, Language, Suit } from '../types';
+import VoidSuitPicker from './VoidSuitPicker';
 import { createTile } from '../constants';
 import { compareHandSnapshots, reviewedHandKeys } from '../utils/gameSnapshot';
 import { prepareGameFrame, recognizeGameHand } from '../utils/gameHandScan';
@@ -15,11 +16,14 @@ interface Props {
   lang: Language;
   currentHand: Tile[];
   meldCount: number;
-  onApply: (hand: Tile[], mode: 'replace' | 'continue', confirmedDiscard?: string, visibleRiver?: Tile[]) => string | null;
+  voidSuit?: Suit | null;
+  onApply: (hand: Tile[], mode: 'replace' | 'continue', confirmedDiscard?: string, visibleRiver?: Tile[], chosenVoid?: Suit | null) => string | null;
 }
 
 /** A shorter concealed row may only continue a round with the matching verified melds. */
-const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand, meldCount }) => {
+const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand, meldCount, voidSuit }) => {
+  const [draftVoid, setDraftVoid] = useState<Suit | null>();
+  const chosenVoid = draftVoid === undefined ? voidSuit : draftVoid;
   const [slots, setSlots] = useState<ScreenshotTile[]>([]);
   const [scanned, setScanned] = useState(false);
   const [gapIndex, setGapIndex] = useState<number | null>(null);
@@ -89,7 +93,7 @@ const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand
   };
 
   const apply = (mode: 'replace' | 'continue') => {
-    if (!ready || (mode === 'replace' ? !fullHand : !canContinue)) return;
+    if (!ready || chosenVoid === null || (mode === 'replace' ? !fullHand : !canContinue)) return;
     const tiles: Tile[] = keys.map(key => {
       const info = TILE_OPTIONS.find(option => option.key === key)!;
       return createTile(info.suit, info.value);
@@ -99,7 +103,7 @@ const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand
       return createTile(info.suit, info.value);
     });
     const reason = onApply(tiles, mode, !pool.length && mode === 'continue' && recordDiscard && delta?.kind === 'discard'
-      ? delta.removed[0] : undefined, pool.length ? pool : undefined);
+      ? delta.removed[0] : undefined, pool.length ? pool : undefined, chosenVoid);
     if (reason) setError(reason);
     else {
       if (scanned) storeVerifiedGameGlyphs(slots);
@@ -137,7 +141,7 @@ const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand
         {zh ? '继续核对上张截图' : 'Review last screenshot'}
       </button>}
       {error && !slots.length && <p role="alert" className="mt-2 text-red-700">{error}</p>}
-      <dialog ref={editor} aria-label={zh ? '核对游戏手牌' : 'Check game hand'}
+      <dialog ref={editor} onClose={() => setDraftVoid(undefined)} aria-label={zh ? '核对游戏手牌' : 'Check game hand'}
         className="mc-photo-editor rounded-2xl bg-white text-sm text-slate-800 shadow-xl" style={{ width: '47rem' }}>
         <header className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b bg-white px-3 py-2">
           <h3 className="font-black text-base text-[#1A237E]">{zh ? '核对手牌' : 'Check hand'}</h3>
@@ -156,7 +160,8 @@ const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand
           <p className="mb-2 text-sm text-slate-600">{zh ? '认错的牌，点一下就能改。' : 'Tap any tile to correct it.'}</p>
           {gapIndex !== null && (
             <label className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 font-bold text-amber-950">
-              {zh ? `第 ${gapIndex} 张后还有一张牌吗？` : `Is a tile missing after tile ${gapIndex}?`}
+              {gapIndex === 0 ? (zh ? '最左侧还有一张牌吗？' : 'Is a tile missing at the left edge?')
+                : zh ? `第 ${gapIndex} 张后还有一张牌吗？` : `Is a tile missing after tile ${gapIndex}?`}
               <select className="rounded-lg border border-amber-500 bg-white p-2" value={gapChoice}
                 onChange={e => { setGapChoice(e.target.value); setRecordDiscard(false); setError(''); }}>
                 <option value="">{zh ? '请选择' : 'Check gap'}</option>
@@ -191,14 +196,16 @@ const McrScreenshotImport: React.FC<Props> = ({ mode, lang, onApply, currentHand
             {sameRound ? (zh ? '继续本局，保留未改动的记录。' : 'Continue this round and keep previous details.') :
               (zh ? '按新一局分析，清除旧的牌河和副露。可撤销。' : 'A new round clears old discards and melds. You can undo.')}
           </p>}
+          {chosenVoid !== undefined && <VoidSuitPicker lang={lang} value={chosenVoid}
+            onChange={s => { setDraftVoid(s); setError(''); }} />}
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={() => apply(sameRound ? 'continue' : 'replace')}
-              disabled={busy || !ready || !(canContinue || fullHand)}
+              disabled={busy || chosenVoid === null || !ready || !(canContinue || fullHand)}
               className="min-h-12 flex-1 rounded-xl border-2 border-black bg-[#CCFF00] px-3 font-black text-black disabled:opacity-40">
               {busy ? (zh ? '识别中…' : 'Reading…') : submitLabel}
             </button>
             {fullHand && canContinue && <button type="button" className="mc-btn"
-              onClick={() => apply(sameRound ? 'replace' : 'continue')} disabled={!ready || busy}>
+              onClick={() => apply(sameRound ? 'replace' : 'continue')} disabled={!ready || busy || chosenVoid === null}>
               {sameRound ? (zh ? '另开新局' : 'New round') : (zh ? '继续本局' : 'Continue')}
             </button>}
           </div>

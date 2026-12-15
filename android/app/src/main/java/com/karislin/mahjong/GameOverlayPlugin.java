@@ -57,10 +57,11 @@ public class GameOverlayPlugin extends Plugin implements GameOverlayService.Fram
     }
 
     @Override
-    public void onFrame(String dataUrl, int width, int height, long elapsedMs, String frameId, boolean automatic) {
+    public void onFrame(String dataUrl, int width, int height, long elapsedMs, String frameId, boolean automatic, String retryOf) {
         JSObject payload = new JSObject();
         payload.put("frameId", frameId);
         payload.put("automatic", automatic);
+        if (retryOf != null) payload.put("retryOf", retryOf);
         payload.put("image", dataUrl);
         payload.put("width", width);
         payload.put("height", height);
@@ -71,6 +72,10 @@ public class GameOverlayPlugin extends Plugin implements GameOverlayService.Fram
 
     @Override
     public void onServiceState(boolean running, String reason) {
+        if (!running || "running".equals(reason)) {
+            android.webkit.WebView view = getBridge().getWebView();
+            if (view instanceof OverlayWebView) ((OverlayWebView) view).syncWindowVisibility();
+        }
         JSObject payload = new JSObject();
         payload.put("running", running);
         payload.put("reason", reason);
@@ -177,7 +182,8 @@ public class GameOverlayPlugin extends Plugin implements GameOverlayService.Fram
         new Handler(Looper.getMainLooper()).post(() -> {
             boolean accepted = GameOverlayService.applyText(
                 call.getString("frameId", ""), call.getBoolean("pauseAuto", false),
-                call.getString("collapsed", ""), call.getString("expanded", ""), call.getString("warning", ""));
+                call.getString("collapsed", ""), call.getString("expanded", ""), call.getString("warning", ""),
+                call.getBoolean("retryGap", false));
             JSObject result = new JSObject();
             result.put("accepted", accepted);
             call.resolve(result);

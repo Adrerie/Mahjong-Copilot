@@ -80,6 +80,33 @@ export function possibleDotPair<T extends RawDetection>(image: Pick<PhotoPixels,
   }
 }
 
+/** Both lists run top to bottom. Try each possible insertion without reusing a face. */
+export function matchSidePositions(original: RawDetection[], reread: RawDetection[], imageHeight: number, size: number): number[] | undefined {
+  const extra = reread.length - original.length;
+  if (!original.length || extra < 0 || extra > 1 || !(size > 0 && imageHeight > 0)) return;
+  const unit = size / imageHeight;
+  for (let i = 1; i < reread.length; i++) {
+    const gap = cy(reread[i]) - cy(reread[i-1]);
+    if (!(gap >= .3*unit) || (extra && gap > unit)) return;
+  }
+
+  let best: number[] | undefined;
+  let cost = Infinity;
+  for (let skip = extra ? 0 : original.length; skip <= original.length; skip++) {
+    if (extra && [reread[skip-1], reread[skip+1]].some(b => b &&
+      Math.abs(cy(b)-cy(reread[skip])) <= .5*Math.max(height(b), height(reread[skip])))) continue;
+    const indices = original.map((_, i) => i < skip ? i : i+1);
+    const distances = indices.map((j, i) => Math.abs(cy(original[i])-cy(reread[j])));
+    if (!distances.every(d => d <= .5*unit)) continue;
+    const total = distances.reduce((sum, d) => sum+d, 0);
+    if (total < cost) {
+      best = indices;
+      cost = total;
+    }
+  }
+  return best;
+}
+
 /** Find a short stack of weak, similarly sized side faces. Exclude the
  * central pile and do not extend a run across gaps or a confident tile. */
 export function sideColumn<T extends RawDetection>(image: PhotoPixels, boxes: T[]) {

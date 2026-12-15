@@ -197,12 +197,17 @@ cd android && ./gradlew assembleDebug
 
 ### Android 真机安全检查
 
-Windows PowerShell，在 **ADB 已授权且恰好连接一台设备**、Debug APK 构建完成后：
+在 Windows PowerShell 中运行。仅有一台已授权在线设备时会自动选中，多台时用 `-Serial` 指定目标。覆盖安装前请先构建 Debug APK。
 
 ```powershell
 .\scripts\check_android_device.ps1           # 查看设备与 APK 是否包含 ONNX
 .\scripts\check_android_device.ps1 -Install  # 明确覆盖安装，不清空应用数据
 .\scripts\check_android_device.ps1 -Logs     # 仅本机查看最近崩溃/Capacitor 日志
+
+# 使用自定义 ADB 服务端口时，先按实际端口设置环境变量（示例为 5038）
+$env:ANDROID_ADB_SERVER_PORT = '5038'
+adb devices -l
+.\scripts\check_android_device.ps1 -Serial '<设备序列号>'  # 替换为列表中 device 行的第一列，保留大小写
 ```
 
 脚本不能代替真人在游戏内测试：需要逐项检查手录、截图、实拍、撤销、横竖屏、离线与切后台。若遇 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，通常需要核对签名证书；**不要自动卸载旧 App 以免丢失存档**。GitHub CI 的 Debug APK 构建会自动获取上游 YOLO 模型；本机离线构建需事先备有 ONNX。具体步骤见 [唯一 TODO](docs/RESTRUCTURE_PLAN_2026-10-10.md)。

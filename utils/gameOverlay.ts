@@ -11,6 +11,8 @@ export interface OverlayStatus {
 export interface OverlayFrame {
   frameId?: string;
   automatic?: boolean;
+  /** A fresh capture requested because the previous frame had a hole in the hand. */
+  retryOf?: string;
   image: string;
   width: number;
   height: number;
@@ -21,6 +23,7 @@ export interface OverlayText {
   /** Echo only for a captured frame. Standalone photo and review panels omit this. */
   frameId?: string;
   pauseAuto?: boolean;
+  retryGap?: boolean;
   collapsed: string;
   expanded: string;
   warning: string;
@@ -104,7 +107,7 @@ let lastPanel: OverlayText | null = null;
 
 /** Stale, paused or stopped requests cannot replace the last accepted panel. */
 export const pushOverlayText = async (
-  text: OverlayText, request?: Pick<OverlayText, 'frameId' | 'pauseAuto'>,
+  text: OverlayText, request?: Pick<OverlayText, 'frameId' | 'pauseAuto' | 'retryGap'>,
 ): Promise<boolean> => {
   if (overlayUnavailableReason()) return false;
   try {

@@ -63,6 +63,34 @@ const planSequences = (
   return { cost: missing.length, missing };
 };
 
+/** 同效率弃牌的顺子方向。只看基础番，缺一张时必须是仍有余张的有效进张。 */
+export const nearbySequencePattern = (
+  hand: Tile[], melds: Meld[], improving: Tile[], lang: Language,
+): { name: string; fan: number; missing: number } | undefined => {
+  const t = TEXT[lang];
+  let best: { name: string; fan: number; missing: number } | undefined;
+  for (const suit of [Suit.Man, Suit.Pin, Suit.Sou]) {
+    // 三副顺子至少要有八张，碰杠不能拆用。
+    const available = hand.filter(tile => tile.suit === suit).length +
+      3 * melds.filter(m => m.type === 'chi' && m.tiles[0]?.suit === suit).length;
+    if (available < 8) continue;
+    for (const step of [0, 1, 2, 3]) {
+      const name = step === 0 ? t.pureTripleChow : step === 3 ? t.pureStraight : t.pureShiftedChows;
+      const fan = step === 0 ? 24 : 16;
+      for (let start = 1; start + 2 * step <= 7; start++) {
+        const { cost, missing } = planSequences(hand, melds,
+          [0, 1, 2].map(i => ({ suit, startVal: start + i * step })));
+        if (cost > 1 || (cost === 1 && !improving.some(tile =>
+          tile.suit === suit && tile.value === missing[0].value))) continue;
+        if (!best || cost < best.missing || (cost === best.missing && fan > best.fan)) {
+          best = { name, fan, missing: cost };
+        }
+      }
+    }
+  }
+  return best;
+};
+
 /** 暗手里某张牌的实体张数。 */
 const handCopies = (hand: Tile[], suit: Suit, value: number): number =>
   hand.filter(t => t.suit === suit && t.value === value).length;

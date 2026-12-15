@@ -4,7 +4,8 @@ param(
   [string]$Apk = "android/app/build/outputs/apk/debug/app-debug.apk",
   [switch]$Install,
   [switch]$Launch,
-  [switch]$Logs
+  [switch]$Logs,
+  [ValidateNotNullOrEmpty()][string]$Serial
 )
 $ErrorActionPreference = "Stop"
 $package = "com.karislin.mahjong"
@@ -12,19 +13,26 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
   throw "adb 未安装或不在 PATH。请安装 Android SDK Platform-Tools，并开启 USB 调试。"
 }
-$online = @((& adb devices -l) | Where-Object { $_ -match '^\S+\s+device(?:\s|$)' })
-if ($online.Count -ne 1) {
-  & adb devices -l
-  throw "需要恰好一台已授权且处于 device 状态的设备；当前：$($online.Count)。"
+$devices = & adb devices -l
+if ($LASTEXITCODE -ne 0) { throw "无法获取 ADB 设备列表。" }
+$online = @($devices | ForEach-Object {
+  if ($_ -match '^(\S+)\s+device(?:\s|$)') { $Matches[1] }
+})
+if ($PSBoundParameters.ContainsKey('Serial')) {
+  if ($online -cnotcontains $Serial) { throw "设备 $Serial 未连接或未处于已授权的 device 状态。" }
+} elseif ($online.Count -eq 1) {
+  $Serial = $online[0]
+} else {
+  $devices
+  throw "当前有 $($online.Count) 台已授权在线设备。请连接并授权一台设备，多台时用 -Serial 指定目标。"
 }
-$serial = ($online[0] -split '\s+')[0]
-Write-Host "=== Device $serial ==="
-& adb -s $serial shell getprop ro.product.manufacturer
-& adb -s $serial shell getprop ro.product.model
+Write-Host "=== Device $Serial ==="
+& adb -s $Serial shell getprop ro.product.manufacturer
+& adb -s $Serial shell getprop ro.product.model
 Write-Host "Android API:"
-& adb -s $serial shell getprop ro.build.version.sdk
-& adb -s $serial shell wm size
-& adb -s $serial shell wm density
+& adb -s $Serial shell getprop ro.build.version.sdk
+& adb -s $Serial shell wm size
+& adb -s $Serial shell wm density
 
 $apkPath = if ([System.IO.Path]::IsPathRooted($Apk)) { $Apk } else { Join-Path $root $Apk }
 if (Test-Path -LiteralPath $apkPath -PathType Leaf) {
@@ -46,7 +54,7 @@ if (Test-Path -LiteralPath $apkPath -PathType Leaf) {
   } finally { $archive.Dispose() }
   if ($Install) {
     Write-Host "=== adb install -r (保留现有应用数据) ==="
-    & adb -s $serial install -r $apkPath
+    & adb -s $Serial install -r $apkPath
     if ($LASTEXITCODE -ne 0) {
       throw "覆盖安装失败。若为 INSTALL_FAILED_UPDATE_INCOMPATIBLE，请核对签名；不要为了安装直接卸载旧版。"
     }
@@ -56,16 +64,16 @@ if (Test-Path -LiteralPath $apkPath -PathType Leaf) {
   Write-Warning "本地未找到 APK：$apkPath，仅收集设备信息。"
 }
 Write-Host "=== Installed app (if present) ==="
-$pkg = @(& adb -s $serial shell dumpsys package $package)
+$pkg = @(& adb -s $Serial shell dumpsys package $package)
 $pkg | Select-String -Pattern "versionCode=|versionName=" | Select-Object -First 4
 if ($Install -or $Launch) {
   Write-Host "=== Start Mahjong Copilot ==="
-  & adb -s $serial shell monkey -p $package -c android.intent.category.LAUNCHER 1
+  & adb -s $Serial shell monkey -p $package -c android.intent.category.LAUNCHER 1
 }
 Write-Host "=== Human device checks (NOT automated/passed) ==="
 Write-Host "启动应用 → 手动13/14张出牌建议 → 游戏截图纠错/撤销 → 相册 YOLO 状态和图片 → 离线重启/旋转/切模式。"
-Write-Host "MediaProjection 悬浮窗目前尚未实现；不能将本命令结果当作该功能的验收。"
+Write-Host "请手动授权 MediaProjection 屏幕共享，检查悬浮球识牌、暂停、恢复与退出。脚本不会自动测试这些功能。"
 if ($Logs) {
   Write-Host "=== Recent AndroidRuntime/Capacitor logs (may contain private information; review before sharing) ==="
-  & adb -s $serial logcat -d -t 100 -s AndroidRuntime:E Capacitor:D
+  & adb -s $Serial logcat -d -t 100 -s AndroidRuntime:E Capacitor:D
 }

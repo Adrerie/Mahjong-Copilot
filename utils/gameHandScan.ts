@@ -42,17 +42,18 @@ const runs = (on: Uint8Array, minLength: number): Array<[number, number]> => {
 };
 
 /**
- * Locate every hand tile in one decoded frame. The bottom band is the only row range where a
- * third of the pixels are tile ivory; touching tiles are separated by their dark side seams.
+ * Locate the bottom ivory band. Late in a round the river can also span a third of the
+ * screen, so bridge short breaks inside printed faces but stop at the gap above the hand.
  */
 export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: number): HandSlot[] => {
   let y0 = -1, y1 = -1;
-  for (let y = Math.floor(height * 0.6); y < height; y++) {
+  for (let y = height - 1; y >= Math.floor(height * 0.6); y--) {
+    if (y0 >= 0 && y0 - y > height * 0.04) break;
     let count = 0;
     for (let x = 0; x < width; x++) if (paleAt(data, x, y, width)) count++;
     if (count > width * 0.3) {
-      if (y0 < 0) y0 = y;
-      y1 = y;
+      if (y1 < 0) y1 = y;
+      y0 = y;
     }
   }
   if (y0 < 0) throw new Error('没在画面底部找到手牌行，请回到牌桌再识别');
@@ -66,7 +67,9 @@ export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: nu
   }
   const on = new Uint8Array(width);
   for (let x = 0; x < width; x++) on[x] = columns[x] > bandHeight * 0.25 ? 1 : 0;
-  const raw = runs(on, Math.max(4, Math.round(width * 0.005)));
+  // Keep narrow ivory strips between bamboo strokes on a raised tile. Dropping them
+  // before joining seams can split the row in the middle of that tile.
+  const raw = runs(on, Math.max(2, Math.round(width * 0.002)));
   if (!raw.length) throw new Error('没在画面底部找到手牌行，请回到牌桌再识别');
 
   // Above the printed symbols, neighbouring faces have an even strip of ivory with dark seams.
@@ -104,13 +107,18 @@ export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: nu
       // Follow the same face through the lettering of a raised tile to its top edge.
       // The green back above it breaks the scan before any discard farther up the board.
       const margin = Math.floor(tileWidth * 0.4);
+      // A white dragon's blue border crosses the entire scan window for a few rows.
+      const stroke = Math.ceil(tileWidth * 0.04);
       let top = y0;
       for (let y = y0 - 1; y >= Math.max(0, y0 - bandHeight * 0.7); y--) {
         let pale = 0;
         for (let x = center - margin; x <= center + margin; x++) {
           if (paleAt(data, x, y, width)) pale++;
         }
-        if (pale < margin * 0.5) break;
+        if (pale < margin * 0.5) {
+          if (top - y > stroke) break;
+          continue;
+        }
         top = y;
       }
       slots.push({ center, top, width: tileWidth, height: bandHeight });
@@ -119,16 +127,26 @@ export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: nu
   return slots;
 };
 
-/** A full tile-sized hole inside the touching row while a separate drawn tile is visible. */
-export const findInteriorHandGap = (slots: HandSlot[]): number | null => {
+/** A full tile-sized hole while a separate drawn tile is visible. */
+export const findInteriorHandGap = (slots: HandSlot[], frameWidth?: number): number | null => {
   if (![13, 10, 7, 4].includes(slots.length)) return null;
   const end = slots.length - 1;
   const last = slots[end];
   const drawStep = (last.center - slots[end - 1].center) / last.width;
+  // A blinking tile immediately before the draw leaves one extra tile pitch
+  // in the draw gap, rather than a hole between two touching tiles.
+  const pitch = (slots[end - 1].center - slots[end - 2].center) / last.width;
+  if (pitch > 0.9 && pitch < 1.15 && drawStep - pitch >= 1.18 && drawStep - pitch <= 1.7) return end;
   if (drawStep < 1.18 || drawStep > 1.7) return null;
   for (let i = 1; i < end; i++) {
     const step = (slots[i].center - slots[i - 1].center) / slots[i].width;
     if (step > 1.7 && step < 2.4) return i;
+  }
+  // With no melds the full row is centred. Only flag a leading hole if the draw is
+  // present and the left margin exceeds the right by one whole tile.
+  if (slots.length === 13 && frameWidth) {
+    const offset = (slots[0].center - (frameWidth - last.center)) / last.width;
+    if (offset > 0.75 && offset < 1.3) return 0;
   }
   return null;
 };
@@ -138,17 +156,40 @@ export interface GameHandScan {
   gapIndex: number | null;
 }
 
-/** Count consecutive near-black lines from a screen edge. Stop at visible content. */
-const blackMargin = (data: Uint8ClampedArray, start: number, step: number,
+/** Dark letterbox bars can contain the floating panel or a small status label. */
+const darkMargin = (data: Uint8ClampedArray, start: number, step: number,
   length: number, inward: number, limit: number): number => {
+  const inset = Math.floor(length / 4);
+  const stride = Math.max(1, Math.floor(length / 160));
   for (let depth = 0; depth < limit; depth++) {
-    let noise = 0;
-    for (let n = 0, i = 4 * (start + depth * inward); n < length; n++, i += 4 * step) {
+    let content = 0;
+    for (let n = inset; n < length - inset; n += stride) {
+      const i = 4 * (start + depth * inward + n * step);
       const peak = Math.max(data[i], data[i + 1], data[i + 2]);
-      if (peak > 40 || (peak > 18 && ++noise > length * 0.01)) return depth;
+      const low = Math.min(data[i], data[i + 1], data[i + 2]);
+      if (peak > 64 || peak - low > 12) content += stride;
+      if (content > length * 0.10) return depth;
     }
   }
   return limit;
+};
+
+export const gameFrameBounds = ({ data, width: w, height: h }: Pick<ImageData, 'data' | 'width' | 'height'>) => {
+  const left = darkMargin(data, 0, w, h, 1, Math.floor(w / 2));
+  const right = darkMargin(data, w - 1, w, h, -1, Math.floor(w / 2));
+  const top = darkMargin(data, 0, 1, w, w, Math.floor(h / 2));
+  const bottom = darkMargin(data, w * (h - 1), 1, w, -w, Math.floor(h / 2));
+  const width = w - left - right, height = h - top - bottom;
+  // Never force an arbitrary app or a cropped photo into the game's aspect ratio.
+  if (Math.max(left, right, top, bottom) < 3 || width < 2 || height < 2 ||
+      Math.abs(width - 1.6 * height) > 8) return null;
+  // JPEG ringing can extend both edges of the board by a few pixels. Keep its
+  // measured centre and use the full, unpadded dimension for the exact scale.
+  if (!left && !right && top && bottom) {
+    const fitted = Math.round(width / 1.6);
+    return { left, top: Math.round(top + (height - fitted) / 2), width, height: fitted };
+  }
+  return { left, top, width, height };
 };
 
 export interface PreparedGameFrame {
@@ -164,15 +205,9 @@ export const prepareGameFrame = (bitmap: ImageBitmap): PreparedGameFrame => {
   if (!ctx) throw new Error('无法读取截图像素');
   ctx.drawImage(bitmap, 0, 0, w, h);
   const pixels = ctx.getImageData(0, 0, w, h);
-  const left = blackMargin(pixels.data, 0, w, h, 1, w / 2);
-  const right = blackMargin(pixels.data, w - 1, w, h, -1, w / 2);
-  const top = blackMargin(pixels.data, 0, 1, w, w, h / 2);
-  const bottom = blackMargin(pixels.data, w * (h - 1), 1, w, -w, h / 2);
-  const width = w - left - right, height = h - top - bottom;
-  // Only remove measured bars when the remaining area matches the game layout.
-  // A different aspect ratio without bars is still valid input for the dynamic scan.
-  if (Math.max(left, right, top, bottom) < 3 || width <= 0 || height <= 0 ||
-      Math.abs(width - 1.6 * height) > 6) return { canvas, pixels };
+  const bounds = gameFrameBounds(pixels);
+  if (!bounds) return { canvas, pixels };
+  const { left, top, width, height } = bounds;
   canvas.height = Math.round(w / 1.6);
   const sx = bitmap.width / w, sy = bitmap.height / h;
   ctx.drawImage(bitmap, left * sx, top * sy, width * sx, height * sy, 0, 0, w, canvas.height);
@@ -198,7 +233,7 @@ export const recognizeGameHand = async (file: File | ImageBitmap | PreparedGameF
       return { index, key: face.key, suggested: face.key, distance: face.distance,
         glyph: face.glyph, candidates: face.candidates, preview: thumb.toDataURL('image/jpeg', .78) };
     });
-    return { slots, gapIndex: findInteriorHandGap(geometry) };
+    return { slots, gapIndex: findInteriorHandGap(geometry, canvas.width) };
   } finally {
     if (bitmap !== file && 'close' in bitmap) bitmap.close();
   }

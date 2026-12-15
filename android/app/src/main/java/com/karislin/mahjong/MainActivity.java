@@ -13,9 +13,8 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * Recognition runs inside this WebView. When the game covers the screen the activity stops and
-     * Capacitor freezes JavaScript, so the ball is tapped and literally nothing happens until the
-     * user comes back to the app. Keep the renderer alive while, and only while, the overlay runs.
+     * Keep recognition active during sharing even if a plugin pauses WebView timers.
+     * OverlayWebView handles window visibility separately from the activity lifecycle.
      */
     @Override
     public void onPause() {
@@ -23,8 +22,6 @@ public class MainActivity extends BridgeActivity {
         if (!GameOverlayService.isRunning()) return;
         WebView view = getBridge() == null ? null : getBridge().getWebView();
         if (view == null) return;
-        // Both calls act on the whole renderer: pauseTimers() is what stops the ball's handler
-        // from ever running while the game is on top, so undo it here rather than in the plugin.
         view.resumeTimers();
         view.onResume();
     }

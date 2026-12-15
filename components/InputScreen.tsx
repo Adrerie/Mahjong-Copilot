@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnalysisResult, GameMode, GameState, KongKind, Language, Meld, SichuanWinEvent, Suit, Tile, WinSource, Wind } from '../types';
+import { AnalysisResult, GameMode, GameState, KongKind, Language, Meld, SichuanWinEvent, Tile, WinSource, Wind } from '../types';
 import {
   INITIAL_WALL_MCR, INITIAL_WALL_SICHUAN, MAX_WALL_MCR, MAX_WALL_SICHUAN,
   SUIT_LABELS, TEXT, THEME, WIND_LABELS,
@@ -15,6 +15,7 @@ import TileUI from './TileUI';
 import AnalysisResultModal from './AnalysisResultModal';
 import McrScreenshotImport from './McrScreenshotImport';
 import RealTableImport from './RealTableImport';
+import VoidSuitPicker from './VoidSuitPicker';
 import AssistOverlaySettings from './AssistOverlaySettings';
 import { validateGameState } from '../utils/inputValidation';
 import { dismissOverlayText, type OverlayText } from '../utils/gameOverlay';
@@ -205,12 +206,14 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
     setTextInput('');
   };
 
-  const handleScreenshotHand = (hand: Tile[], importMode: 'replace' | 'continue', confirmedDiscard?: string, visibleRiver?: Tile[]) => {
+  // The choice in a review dialog belongs to the proposed hand until confirmation.
+  const importVoid = mode === GameMode.Sichuan ? voidSuit : undefined;
+  const handleScreenshotHand = (hand: Tile[], importMode: 'replace' | 'continue', confirmedDiscard?: string, visibleRiver?: Tile[], chosenVoid = voidSuit) => {
     // Only verified snapshots update state; a single frame cannot supply a play timeline.
     const oldDiscard = confirmedDiscard && importMode === 'continue'
       ? entry.hand.find(t => `${t.suit}${t.value}` === confirmedDiscard)
       : undefined;
-    const candidate = planImportedState(entry, mode, hand, { importMode, confirmedDiscard: oldDiscard, visibleRiver });
+    const candidate = planImportedState({ ...entry, voidSuit: chosenVoid }, mode, hand, { importMode, confirmedDiscard: oldDiscard, visibleRiver });
     const errors = validateGameState(candidate, lang);
     if (errors.length) {
       setEntryError({ zh: errors[0], en: errors[0] });
@@ -223,9 +226,9 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
     return null;
   };
 
-  const handleRealTable = (hand: Tile[], visibleRiver: Tile[], keepMelds: boolean): string | null => {
+  const handleRealTable = (hand: Tile[], visibleRiver: Tile[], keepMelds: boolean, chosenVoid = voidSuit): string | null => {
     // A still photo supplies only selected hand and visible tiles.
-    const candidate = planImportedState(entry, mode, hand, { visibleRiver, fromPhoto: true, keepMelds });
+    const candidate = planImportedState({ ...entry, voidSuit: chosenVoid }, mode, hand, { visibleRiver, fromPhoto: true, keepMelds });
     const errors = validateGameState(candidate, lang);
     if (errors.length) {
       setEntryError({ zh: errors[0], en: errors[0] });
@@ -267,15 +270,8 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
             </div>
         </div>
             {mode === GameMode.Sichuan && (
-                <div className="flex items-center justify-between gap-3 mt-2 rounded-xl bg-blue-50 px-3 py-1.5">
-                    <p className="text-sm text-[#1A237E] font-bold">{zh ? (voidSuit ? '本局定缺' : '先选定缺') : t.voidSuit}</p>
-                    <div className="flex gap-1">
-                        {[Suit.Man, Suit.Sou, Suit.Pin].map(s => (
-                            <button key={s} onClick={() => commit({ ...entry, voidSuit: s === voidSuit ? null : s })} aria-pressed={voidSuit === s} aria-label={`${t.voidSuit} ${SUIT_LABELS[lang][s]}`} className={`w-12 h-10 rounded-lg font-bold text-sm transition-all border-2 ${voidSuit === s ? 'bg-[#FF006E] border-[#FF006E] text-white shadow-neu-sm' : 'bg-white border-gray-200 text-gray-400'}`}>
-                                {SUIT_LABELS[lang][s]}
-                            </button>
-                        ))}
-                    </div>
+                <div className="mt-2">
+                    <VoidSuitPicker lang={lang} value={voidSuit} onChange={s => commit({ ...entry, voidSuit: s })} />
                 </div>
             )}
 
@@ -294,8 +290,8 @@ const InputScreen: React.FC<Props> = ({ mode, lang, setLang, onBack }) => {
         <div className="mc-column">
 
         <div className="grid grid-cols-2 gap-3 items-stretch">
-          <McrScreenshotImport mode={mode} lang={lang} currentHand={hand} meldCount={melds.length} onApply={handleScreenshotHand} />
-          <RealTableImport lang={lang} meldCount={melds.length} onApply={handleRealTable} />
+          <McrScreenshotImport mode={mode} lang={lang} voidSuit={importVoid} currentHand={hand} meldCount={melds.length} onApply={handleScreenshotHand} />
+          <RealTableImport lang={lang} voidSuit={importVoid} meldCount={melds.length} onApply={handleRealTable} />
         </div>
 
         <AssistOverlaySettings

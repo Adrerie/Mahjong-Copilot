@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createTile } from '../constants';
-import type { Language, Tile } from '../types';
+import type { Language, Suit, Tile } from '../types';
+import VoidSuitPicker from './VoidSuitPicker';
 import { TILE_OPTIONS } from '../utils/mcrScreenshot';
 import { keyFromModelLabel, readDetectorStatus, detectorUnavailableReason, uncertainDetection, type DetectionClass } from '../utils/realTableDetector';
 import { manualFace, readScaledPhoto, readTablePhoto, rotateFace, scaledPhotoChoices, type Region, type ReviewedBox } from '../utils/realTablePhoto';
@@ -9,7 +10,8 @@ import { addTableSamples, matchTableFace, readTableSets, saveTableSets, type Tab
 interface Props {
   lang: Language;
   meldCount: number;
-  onApply: (hand: Tile[], visibleRiver: Tile[], keepMelds: boolean) => string | null;
+  voidSuit?: Suit | null;
+  onApply: (hand: Tile[], visibleRiver: Tile[], keepMelds: boolean, chosenVoid?: Suit | null) => string | null;
 }
 
 const regions: Region[] = ['unassigned', 'hand', 'river', 'ignore'];
@@ -31,8 +33,10 @@ const regionColor: Record<Region, string> = {
 const actionStyle = 'rounded-lg border border-blue-200 bg-white px-2 py-2 text-xs font-bold text-[#1A237E] disabled:opacity-40';
 type Scan = Awaited<ReturnType<typeof readTablePhoto>>;
 
-const RealTableImport: React.FC<Props> = ({ lang, meldCount, onApply }) => {
+const RealTableImport: React.FC<Props> = ({ lang, meldCount, voidSuit, onApply }) => {
   const zh = lang === 'zh';
+  const [draftVoid, setDraftVoid] = useState<Suit | null>();
+  const chosenVoid = draftVoid === undefined ? voidSuit : draftVoid;
   const regionNames = zh ? ['待选', '手牌', '牌河', '忽略'] : ['Other', 'Hand', 'River', 'Ignore'];
   const nameOf = (key: string | null) => {
     if (!key) return '?';
@@ -208,8 +212,8 @@ const RealTableImport: React.FC<Props> = ({ lang, meldCount, onApply }) => {
     return false;
   };
   const apply = () => {
-    if (!canApply) return;
-    const reason = onApply(handKeys.map(toTile), river.map(b => toTile(b.key)), keepMelds);
+    if (!canApply || chosenVoid === null) return;
+    const reason = onApply(handKeys.map(toTile), river.map(b => toTile(b.key)), keepMelds, chosenVoid);
     setError(reason ?? '');
     if (reason) return;
     editor.current?.close();
@@ -255,7 +259,7 @@ const RealTableImport: React.FC<Props> = ({ lang, meldCount, onApply }) => {
       </button>}
       {error && <p role="alert" className="mt-2 text-red-700">{error}</p>}
       {saved && <p role="status" className="mt-2 text-teal-800">{saved}</p>}
-      <dialog ref={editor} onClose={() => setPlacing(false)} aria-label={zh ? '核对手牌' : 'Check your hand'}
+      <dialog ref={editor} onClose={() => { setPlacing(false); setDraftVoid(undefined); }} aria-label={zh ? '核对手牌' : 'Check your hand'}
         className="mc-photo-editor rounded-2xl bg-white text-xs text-slate-800 shadow-xl">
         {busy ? <div className="space-y-3 p-4">
           <div className="flex items-center gap-3">
@@ -284,6 +288,8 @@ const RealTableImport: React.FC<Props> = ({ lang, meldCount, onApply }) => {
               {zh ? '收起' : 'Close'}
             </button>
           </div>
+          {chosenVoid !== undefined && <VoidSuitPicker lang={lang} value={chosenVoid}
+            onChange={s => { setDraftVoid(s); setError(''); }} />}
           {meldCount > 0 && <label className="flex items-center gap-2 py-1">
             <input type="checkbox" checked={keepMelds} onChange={e => {
               setKeptCount(e.target.checked ? meldCount : 0); setError('');
@@ -306,7 +312,7 @@ const RealTableImport: React.FC<Props> = ({ lang, meldCount, onApply }) => {
             {chooseAll ? <button type="button" onClick={() => suggest(boxes.map(b => b.id))}
               className="shrink-0 rounded-xl bg-blue-800 px-4 py-3 text-sm font-black text-white">
               {zh ? `选全部 ${boxes.length} 张` : `Select all ${boxes.length} tiles`}
-            </button> : <button type="button" disabled={!canApply} onClick={apply}
+            </button> : <button type="button" disabled={!canApply || chosenVoid === null} onClick={apply}
               className="shrink-0 rounded-xl bg-[#CCFF00] px-4 py-3 text-sm font-black text-black disabled:bg-slate-100 disabled:text-slate-500">
               {zh ? '确认并分析' : 'Confirm & analyze'}
             </button>}

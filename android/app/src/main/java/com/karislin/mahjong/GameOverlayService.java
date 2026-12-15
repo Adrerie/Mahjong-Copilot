@@ -68,7 +68,7 @@ public class GameOverlayService extends Service {
     private static boolean hostVisible;
 
     public interface FrameListener {
-        void onFrame(String dataUrl, int width, int height, long elapsedMs, String frameId, boolean automatic);
+        void onFrame(String dataUrl, int width, int height, long elapsedMs, String frameId, boolean automatic, String retryOf);
 
         void onServiceState(boolean running, String reason);
     }
@@ -136,6 +136,12 @@ public class GameOverlayService extends Service {
     private static long nextFrameId;
     private String pendingFrameId;
     private boolean autoEnabled, autoStarted, automaticRequest;
+    private String retryOf;
+    private final Runnable retryGap = () -> {
+        if (current != this || hostVisible || retryOf == null || !retryOf.equals(pendingFrameId)) return;
+        pendingFrameId = null;
+        requestCapture(automaticRequest, retryOf);
+    };
     private final Runnable refresh = () -> {
         if (autoEnabled) requestCapture(true);
     };
@@ -200,16 +206,30 @@ public class GameOverlayService extends Service {
     }
 
     // Called on the main thread, serialized with capture, pause and shutdown.
-    static boolean applyText(String frameId, boolean pause, String collapsed, String expanded, String warning) {
+    static boolean applyText(String frameId, boolean pause, String collapsed, String expanded, String warning, boolean retryGap) {
         GameOverlayService service = current;
         if (service == null || service.projection == null) return false;
+        if (retryGap) {
+            if (hostVisible || service.retryOf != null || !frameId.equals(service.pendingFrameId)) return false;
+            service.handler.removeCallbacks(service.analysisTimeout);
+            service.retryOf = frameId;
+            // Keep the request reserved until the game's blinking selection is visible again.
+            service.collapsedText = collapsed;
+            service.expandedText = expanded;
+            service.warningText = "";
+            service.renderPanel();
+            service.setBallIdle();
+            service.handler.postDelayed(service.retryGap, 260L);
+            return true;
+        }
         if (frameId.isEmpty()) {
             // A photo or manual correction supersedes an outstanding game frame.
             service.cancelRequest();
             service.pauseAuto();
         } else {
-            if (!frameId.equals(service.pendingFrameId)) return false;
+            if (!frameId.equals(service.pendingFrameId) || frameId.equals(service.retryOf)) return false;
             service.pendingFrameId = null;
+            service.retryOf = null;
             service.handler.removeCallbacks(service.analysisTimeout);
             service.setBallIdle();
             if (pause) service.pauseAuto();
@@ -367,6 +387,12 @@ public class GameOverlayService extends Service {
                 if (captureRequested) {
                     handler.removeCallbacks(captureWatchdog);
                     handler.postDelayed(captureWatchdog, CAPTURE_TIMEOUT_MS);
+                } else if (pendingFrameId != null && !pendingFrameId.equals(retryOf)) {
+                    // Replace an already delivered frame, preserving the tap and its retry limit.
+                    // A scheduled gap retry will use the new reader on its own.
+                    handler.removeCallbacks(analysisTimeout);
+                    pendingFrameId = null;
+                    requestCapture(automaticRequest, retryOf);
                 }
             }
         } catch (RuntimeException error) {
@@ -551,6 +577,9 @@ public class GameOverlayService extends Service {
     }
 
     private void cancelRequest() {
+        handler.removeCallbacks(retryGap);
+        boolean cancelledRetry = retryOf != null;
+        retryOf = null;
         handler.removeCallbacks(captureWatchdog);
         handler.removeCallbacks(analysisTimeout);
         pendingFrameId = null;
@@ -559,6 +588,11 @@ public class GameOverlayService extends Service {
             captureRequested = false;
         }
         setBallIdle();
+        if (cancelledRetry) {
+            collapsedText = expandedText = "已取消重看，点球重试";
+            warningText = "";
+            renderPanel();
+        }
     }
 
     private void pauseAuto() {
@@ -571,6 +605,7 @@ public class GameOverlayService extends Service {
     }
 
     private void captureFailed(String message) {
+        retryOf = null;
         setBallIdle();
         pauseAuto();
         collapsedText = expandedText = message;
@@ -584,6 +619,10 @@ public class GameOverlayService extends Service {
      * a composition, and the watchdog reports honestly instead of leaving the tap silently dead.
      */
     private void requestCapture(boolean automatic) {
+        requestCapture(automatic, null);
+    }
+
+    private void requestCapture(boolean automatic, String originalFrame) {
         if (reader == null || projection == null) {
             Log.i(TAG, "tap ignored: no capture session");
             return;
@@ -598,8 +637,9 @@ public class GameOverlayService extends Service {
         }
         handler.removeCallbacks(refresh);
         automaticRequest = automatic;
+        retryOf = originalFrame;
         captureStartedAt = SystemClock.uptimeMillis();
-        if (!automatic) Log.i(TAG, "tap: capture requested");
+        if (!automatic && originalFrame == null) Log.i(TAG, "tap: capture requested");
         setBallBusy();
         handler.postDelayed(captureWatchdog, CAPTURE_TIMEOUT_MS);
     }
@@ -693,7 +733,7 @@ public class GameOverlayService extends Service {
             }
             pendingFrameId = Long.toString(++nextFrameId);
             handler.postDelayed(analysisTimeout, 10000L);
-            target.onFrame(dataUrl, width, height, ms, pendingFrameId, automaticRequest);
+            target.onFrame(dataUrl, width, height, ms, pendingFrameId, automaticRequest, retryOf);
         });
     }
 
@@ -773,6 +813,8 @@ public class GameOverlayService extends Service {
     }
 
     private void cleanupSession() {
+        handler.removeCallbacks(retryGap);
+        retryOf = null;
         handler.removeCallbacks(refresh);
         handler.removeCallbacks(analysisTimeout);
         pendingFrameId = null;

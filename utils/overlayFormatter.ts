@@ -31,6 +31,46 @@ const tileList = (tiles: Tile[], max: number): string => {
   return names.length ? names.join(' / ') + (tiles.length > max ? ` 等${tiles.length}种` : '') : '';
 };
 
+/** Keep shape-only waits in the breakdown. The short answer shows which wins are confirmed. */
+export const waitSummary = (live: AnalysisResult['waitingTiles'], lang: Language,
+  name: (tile: Tile) => string = overlayTileText): string => {
+  const zh = lang === 'zh';
+  const names = (items: typeof live) => items.slice(0, 4).map(w => name(w.tile)).join(' / ') +
+    (items.length > 4 ? (zh ? ` 等${items.length}种` : ` (+${items.length - 4})`) : '');
+  const prefix = zh ? '等 ' : 'Wait for ';
+  if (!live.length) return '';
+  if (!live.some(w => w.mcr)) return prefix + names(live);
+  const claim = live.filter(w => w.mcr?.claim.eligibility === 'met');
+  const drawOnly = live.filter(w => w.mcr?.selfDraw.eligibility === 'met' && w.mcr.claim.eligibility !== 'met');
+  const fanRange = (items: typeof live, source: 'selfDraw' | 'claim') => {
+    const values = items.map(w => w.mcr![source].confirmedFan);
+    const low = Math.min(...values), high = Math.max(...values);
+    return (low === high ? String(low) : `${low}–${high}`) + (zh ? '番' : ' fan');
+  };
+  if (claim.length && drawOnly.length) return (zh ? '点和 ' : 'Claim ') + names(claim) +
+    (zh ? ' · 仅自摸 ' : ' · Draw only ') + names(drawOnly);
+  if (claim.length) {
+    const selfDraw = claim.every(w => w.mcr.selfDraw.eligibility === 'met')
+      ? (zh ? ' · 自摸' : ' · Draw ') + fanRange(claim, 'selfDraw') : '';
+    return prefix + names(claim) + (zh ? '\n点和' : '\nClaim ') + fanRange(claim, 'claim') + selfDraw;
+  }
+  if (drawOnly.length) return prefix + names(drawOnly) + (zh ? ' · 仅自摸' : ' · Draw only ') + fanRange(drawOnly, 'selfDraw');
+  const score = live.length === 1 && live[0].mcr;
+  return prefix + names(live) + (score
+    ? (zh ? ` · 自摸${score.selfDraw.confirmedFan}番 / 点和${score.claim.confirmedFan}番待核`
+      : ` · Draw ${score.selfDraw.confirmedFan} / claim ${score.claim.confirmedFan}, check 8 fan`)
+    : (zh ? ' · 8番待核' : ' · Check 8 fan'));
+};
+
+export const improvementExample = (example: NonNullable<AnalysisResult['bestDiscard']>['improvement'],
+  lang: Language, name: (tile: Tile) => string = overlayTileText): string => {
+  if (!example) return '';
+  const { draw, discard, wait, source, confirmedFan } = example;
+  return lang === 'zh'
+    ? `例如摸${name(draw)}后打${name(discard)}，再${source === 'claim' ? '点和' : '自摸'}${name(wait)}可达${confirmedFan}番`
+    : `Example: draw ${name(draw)}, discard ${name(discard)}, then ${source === 'claim' ? 'claim' : 'draw'} ${name(wait)} for ${confirmedFan} fan.`;
+};
+
 const suggestionLine = (suggestion: FanSuggestion, lang: Language, winningShape: boolean): string => {
   const complete = winningShape && suggestion.missingTiles.length === 0;
   const label = complete
@@ -45,11 +85,11 @@ const routeLabel = (result: AnalysisResult, mode: GameMode, lang: Language): str
   if (mode === GameMode.Sichuan && result.suggestions.some(s => s.name === TEXT[lang].huaZhu)) {
     return zh ? '先打完定缺花色' : 'Discard the void suit first';
   }
-  const strongPattern = result.suggestions.find(item => item.baseFan >= 6 && item.missingTiles.length <= 2);
-  if (best && best.ukeireTiles >= 5) return zh ? '路线：牌效率优先' : 'Route: efficiency';
-  if (strongPattern) return zh ? '路线：番型潜力优先' : 'Route: pattern value';
+  if (best?.improvement) return zh ? '路线：兼顾听口和番值' : 'Route: wait width and fan';
+  if (best?.shantenAfter === 0 && mode === GameMode.MCR) return '';
+  if (best) return zh ? '路线：牌效率优先' : 'Route: efficiency';
   if (mode === GameMode.Sichuan) return zh ? '路线：保留两门有效牌' : 'Route: keep the two playable suits';
-  return zh ? '路线：平衡' : 'Route: balanced';
+  return '';
 };
 
 const joinWarnings = (warnings: string[], max = 2): string => warnings.slice(0, max).join('；');
@@ -108,7 +148,7 @@ export const formatOverlayAnalysis = (
     if (live.length && mode === GameMode.MCR && !meets) {
       headline = zh ? '听牌，先核对 8 番' : 'Check the 8-fan minimum';
     }
-    summary = live.length ? (zh ? '等 ' : 'Waits: ') + tileList(live.map(item => item.tile), 5) : '';
+    summary = waitSummary(live, lang);
     route = routeLabel(result, mode, lang);
   } else if (result.bestDiscard && !result.improvingDraws) {
     headline = (zh ? '建议：打 ' : 'Discard: ') + overlayTileText(result.bestDiscard.tile);
@@ -118,14 +158,18 @@ export const formatOverlayAnalysis = (
       ? (result.bestDiscard.ukeire ? `${shantenText} · ${result.bestDiscard.ukeireTiles}种未见${result.bestDiscard.ukeire}张` : '没有未见的进张')
       : `${shantenText} · ${result.bestDiscard.ukeireTiles} kinds / ${result.bestDiscard.ukeire} tiles`;
     const live = result.waitingTiles.filter(w => w.remaining > 0);
-    if (after === 0 && live.length) {
-      const unconfirmed = mode === GameMode.MCR && !live.some(w =>
-        w.mcr?.claim.eligibility === 'met' || w.mcr?.selfDraw.eligibility === 'met');
-      summary = (zh ? '等 ' : 'Waits: ') + tileList(live.map(w => w.tile), 4)
-        + (unconfirmed ? (zh ? ' · 8番待核' : ' · check 8 fan') : '');
-    }
+    if (after === 0 && live.length) summary = waitSummary(live, lang);
     detailLines.push((zh ? '原因：' : 'Why: ') + result.bestDiscard.reason);
     const alt = result.alternativeDiscard;
+    const plan = result.bestDiscard.improvement;
+    if (plan) {
+      const action = alt?.shantenAfter === 0
+        ? (zh ? '原听口8番待核，先改良' : 'Reshape for 8 fan')
+        : (zh ? '差1步听牌' : '1-shanten');
+      summary = action + (zh ? `\n够番进张${plan.kinds}种，未见${plan.copies}张`
+        : `\n${plan.kinds} kinds / ${plan.copies} unseen can set up 8 fan`);
+      detailLines.push(improvementExample(plan, lang));
+    }
     if (alt) detailLines.push(zh
       ? `备选打${overlayTileText(alt.tile)} · ${alt.ukeireTiles}种${alt.ukeire}张 · ${alt.reason}`
       : `Alternative ${overlayTileText(alt.tile)} · ${alt.ukeireTiles} kinds / ${alt.ukeire} tiles · ${alt.reason}`);
@@ -154,6 +198,8 @@ export const formatOverlayAnalysis = (
   }
 
   if (mode === GameMode.MCR && result.waitingTiles.length && !result.isWinning) {
+    const directions = [...new Set(result.waitingTiles.map(w => w.mcr?.pattern).filter(Boolean))];
+    if (directions.length) patternLine = (zh ? '番型方向：' : 'Potential: ') + directions.slice(0, 2).join(' / ');
     const format = (f: { confirmedFan: number; eligibility: string }) =>
       `${f.confirmedFan}${zh ? '番' : ' fan'}${f.eligibility === 'met' ? '✓'
         : f.eligibility === 'unverified' ? (zh ? '待核' : '?') : (zh ? '不足' : ' <8')}`;

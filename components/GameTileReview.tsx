@@ -69,8 +69,8 @@ export function RiverReview({ slots, onChange, zh }: {
           : `Check visible discards · ${selected} of ${slots.length} selected`}
       </summary>
       <p className="my-2">{zh
-        ? '只读了四边的第一排。选中后，用勾选的牌替换旧牌河。吃碰杠和看不清的牌请跳过。'
-        : 'First line on each side only. Skip melds and uncertain tiles. Selected discards replace the visible pool, without inferring play order.'}</p>
+        ? '请逐张核对四方可见弃牌，跳过吃碰杠和看不清的牌。勾选后将用所选弃牌替换旧牌河。'
+        : 'Check visible discards on all four sides. Skip melds and uncertain tiles. Selected discards replace the visible pool, without inferring play order.'}</p>
       <div className="mb-2 flex flex-wrap gap-2">
         <button type="button" className="rounded-lg bg-teal-800 px-3 py-2 text-white"
           disabled={!slots.some(s => s.key)}

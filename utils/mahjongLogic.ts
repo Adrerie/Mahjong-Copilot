@@ -79,15 +79,22 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
   const shanten = isWinning ? -1 : Math.max(0, calculateShanten(focus, melds, mode));
   // Only stable facts carry over to a hypothetical win. Last-tile and kong
   // events, even if recorded for an earlier hand, must be checked anew.
-  const scoreWait = (before: Tile[], tile: Tile, discarded?: Tile) => {
+  const scoreWait = (before: Tile[], tile: Tile, discarded?: Tile, firstDiscard?: Tile) => {
     const completed = [...before, tile];
     const ctx = { winningTile: tile, seatWind: state.seatWind, roundWind: state.roundWind,
-      discards: discarded ? [...discards, discarded] : discards };
+      discards: firstDiscard && discarded ? [...discards, firstDiscard, discarded]
+        : discarded ? [...discards, discarded] : discards };
     const draw = calculateMCRTotalFan(completed, melds, 'selfDraw', ctx);
     const claim = calculateMCRTotalFan(completed, melds, 'claim', ctx);
+    // Show a specific route only when it occurs in the scored completion. If both
+    // sources qualify, do not attribute a draw-only pattern to a claimed tile.
+    const pattern = !firstDiscard && draw.eligibility === 'met' && draw.patterns
+      .filter(p => p.fan >= 6 && (claim.eligibility !== 'met' || claim.patterns.some(c => c.id === p.id)))
+      .sort((a, b) => b.fan - a.fan)[0];
     return {
       selfDraw: { confirmedFan: draw.confirmedFan, eligibility: draw.eligibility },
       claim: { confirmedFan: claim.confirmedFan, eligibility: claim.eligibility },
+      pattern: pattern ? (zh ? pattern.name : getPatternById(pattern.id)?.nameEn) : undefined,
       missingContext: draw.missingContext.map(gap => MCR_CONTEXT_LABELS[gap][lang]),
     };
   };
@@ -106,22 +113,19 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
   // 14张打牌建议由现有规则效率评分提供；13张不是弃牌回合。
   // 国标若仅结构成牌而8番尚未确认，可另外提供“继续打”的备选参考。
   const chooseDiscard = () => {
-    // 每条弃牌路线有自己的待牌对象。排序找到首个达标待牌即停止，
-    // 这里只补算主选路线中尚未检查的待牌。
+    // 每条弃牌路线有自己的待牌对象。复用排序时已经计算的逐张结果。
     const scored = new Map<Tile, ReturnType<typeof scoreWait>>();
     const choice = calculateBestDiscard(hand, melds, discards, lang, mode, voidSuit,
-      mode === GameMode.MCR ? (before, tile, discarded) => {
-        const score = scoreWait(before, tile, discarded);
-        scored.set(tile, score);
-        return score.selfDraw.eligibility === 'met' || score.claim.eligibility === 'met';
-      } : undefined);
+      mode === GameMode.MCR ? (before, tile, discarded, firstDiscard) => {
+        const score = scoreWait(before, tile, discarded, firstDiscard);
+        if (!firstDiscard) scored.set(tile, score);
+        return score;
+      } : undefined, wallCount);
     if (!choice?.waitingTiles.length) return choice;
     waitingTiles = describeWaits(choice.waitingTiles);
     if (mode === GameMode.MCR) {
-      const before = hand.slice();
-      before.splice(hand.indexOf(choice.tile), 1);
       for (const wait of waitingTiles) {
-        if (wait.remaining > 0) wait.mcr = scored.get(wait.tile) ?? scoreWait(before, wait.tile, choice.tile);
+        if (wait.remaining > 0) wait.mcr = scored.get(wait.tile);
       }
     }
     return choice;
@@ -221,7 +225,7 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
   const status = isWinning ? 'completeShapeScoreUnverified' : deadWait ? 'deadWait' : isReady ? 'ready' : 'notReady';
   return { mode, status, isReady, isWinning, shanten, waitingTiles, suggestions, scoreNote, mcrEligibility,
     bestDiscard: discard && { tile: discard.tile, reason: hasVoid && discard.ukeire > 0 ? (zh ? '优先打定缺花色' : 'Discard void suit first') : discard.reason,
-      shantenAfter: discard.shanten, ukeire: discard.ukeire, ukeireTiles: discard.ukeireTiles },
+      shantenAfter: discard.shanten, ukeire: discard.ukeire, ukeireTiles: discard.ukeireTiles, improvement: discard.improvement },
     alternativeDiscard: !isWinning ? discard?.alternative : undefined,
     improvingDraws: effectiveTiles === 13
       ? improvingDraws.filter((draw, index) => draw.completesHand || index < 8) : undefined,

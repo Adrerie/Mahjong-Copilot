@@ -4,7 +4,7 @@ import { AnalysisResult, GameMode, Language, Suit, Tile } from '../types';
 import { SUIT_LABELS, TEXT } from '../constants';
 import TileUI from './TileUI';
 import { pushOverlayText, readOverlayStatus } from '../utils/gameOverlay';
-import { overlayTileText, type formatPhotoPanel } from '../utils/overlayFormatter';
+import { improvementExample, overlayTileText, waitSummary, type formatPhotoPanel } from '../utils/overlayFormatter';
 
 type PhotoPanel = ReturnType<typeof formatPhotoPanel>;
 
@@ -70,7 +70,7 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose, photoPane
     }
     if (best) return (photoPanel ? (zh ? '若轮到你，打 ' : 'If your turn, discard ') : (zh ? '建议打 ' : 'Discard ')) + tileName(best.tile);
     if (result.status === 'deadWait') return zh ? '等的牌都已见完' : 'No copies of your waits remain';
-    if (live.length) return (zh ? '等 ' : 'Wait for ') + options(live);
+    if (live.length) return waitSummary(live, lang, tileName);
     if (result.improvingDrawsNote) return zh ? '还需清完定缺花色' : 'Void suit tiles remain';
     return result.shanten > 0 ? distance(result.shanten) : (zh ? '摸牌后再分析' : 'Recheck after drawing');
   };
@@ -102,14 +102,15 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose, photoPane
               </p>}
               {best && <>
                 {result.isWinning && <p className="font-bold">{zh ? '若不能和，可继续打 ' : 'If unable to win, consider discarding '}{tileName(best.tile)}</p>}
-                <p className="font-bold">{live.length
-                  ? (zh ? '打后等 ' : 'Then wait for ') + options(live)
+                <p className="font-bold whitespace-pre-line">{live.length
+                  ? waitSummary(live, lang, tileName)
                   : best.shantenAfter > 0 ? distance(best.shantenAfter) : null}</p>
-                <p>{counts(best)}</p>
+                {(!mcr || !live.length) && <p>{best.improvement && (zh ? '改善牌形共 ' : 'Shape improvements: ')}{counts(best)}</p>}
                 {best.reason && <p className="text-blue-100">{best.reason === '优先降低向听，同向听比较进张'
                   ? '先尽快听牌，速度相同时多留有用牌。'
                   : best.reason === 'Minimize shanten, then maximize improving draws'
                     ? 'Get closer to ready, then keep more useful draws.' : best.reason}</p>}
+                {best.improvement && <p>{improvementExample(best.improvement, lang, tileName)}</p>}
               </>}
               {beforeDraw && !waits.length && !!draws?.length && <p>{zh ? '留意 ' : 'Look for '}{options(draws)}</p>}
               {beforeDraw && !waits.length && <p className="text-blue-100">{zh ? '摸牌后再看打哪张。' : 'Draw before choosing a discard.'}</p>}
@@ -130,6 +131,7 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose, photoPane
                   <div className="w-9 shrink-0"><TileUI tile={tile} size="responsive" /></div>
                   <div className="mr-auto">
                     <strong className="text-[#1A237E]">{tileName(tile)}</strong>
+                    {score?.pattern && <p className="text-xs text-blue-800">{score.pattern}{zh ? '方向' : ' potential'}</p>}
                     <p className="text-xs">{remaining ? (zh ? `未见 ${remaining} 张` : `${remaining} unseen`) : (zh ? '已见完' : 'Exhausted')}</p>
                   </div>
                   {score && (remaining > 0) && <div className="text-xs leading-5 font-bold">

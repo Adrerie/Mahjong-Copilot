@@ -93,7 +93,7 @@ export interface AnalysisResult {
     remaining: number;
     probability: string;
     /** 分别假设自摸、点和该牌，不继承上次和牌事件。 */
-    mcr?: { selfDraw: WaitScore; claim: WaitScore; missingContext: string[] };
+    mcr?: { selfDraw: WaitScore; claim: WaitScore; missingContext: string[]; pattern?: string };
   }[];
   bestDiscard?: {
     tile: Tile;
@@ -101,6 +101,11 @@ export interface AnalysisResult {
     ukeire: number; // 进张数 (有效牌的数量)
     ukeireTiles: number; // 进张种类数 (有效牌的种类数量)
     shantenAfter?: number;
+    /** 一向听时，能转入够番听口的未见进张，以及其中一个例子。 */
+    improvement?: {
+      kinds: number; copies: number; draw: Tile; discard: Tile; wait: Tile;
+      source: 'selfDraw' | 'claim'; confirmedFan: number;
+    };
   };
   alternativeDiscard?: AnalysisResult['bestDiscard'];
   /** 13张时可改善牌型的候选摸入牌；不可将其误展示为现在就要打出的牌。 */

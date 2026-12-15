@@ -62,11 +62,11 @@ const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
     setDraft(previous => previous.map(s => s.index === index ? { ...s, key: key || null } : s));
   };
 
-  const confirmSlots = async () => {
+  const confirmSlots = async (checkedRiver = river) => {
     if (unknown || (outcome?.gap && !gapChoice)) return;
     const gap = outcome?.gap && { index: outcome.gap.index, face: gapChoice === 'empty' ? null : gapChoice };
     const next = await confirmOverlaySlots(draft, { mode, lang, previous: outcome?.previous }, gap,
-      { river, newRound, confirmedDiscard: recordDiscard ? proposedDiscard : undefined });
+      { river: checkedRiver, newRound, confirmedDiscard: recordDiscard ? proposedDiscard : undefined });
     if (next.applied) stable.current = next;
     setOutcome(next);
     setNote(next.note);
@@ -173,7 +173,15 @@ const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
 
       {view && <div className="rounded-xl bg-blue-50 px-3 py-2 text-sm text-blue-950" aria-live="polite">
         <div className="text-lg font-black">{view.headline}</div>
-        {view.summary && <div>{view.summary}</div>}
+        {view.summary && <div className="whitespace-pre-line">{view.summary}</div>}
+        {!!outcome.riverCheck?.length && <div className="mt-2">
+          <div className="flex gap-2">{outcome.riverCheck.map(slot =>
+            <img key={slot.index} src={slot.preview} className="h-14 rounded" alt={zh ? '疑似已出待牌' : 'Possible discard'} />)}</div>
+          <button type="button" className="mc-btn mt-2" onClick={() => void confirmSlots(
+            river.map(slot => ({ ...slot, included: outcome.riverCheck.includes(slot) })))}>
+            {zh ? '这几张都对，重新分析' : 'Confirm these tiles and recalculate'}
+          </button>
+        </div>}
         {view.warning && <div className="text-amber-800">{view.warning}</div>}
         <details className="mt-1">
           <summary className="cursor-pointer py-2 font-bold">{zh ? '看理由和番型' : 'Why and scoring'}</summary>
@@ -209,7 +217,8 @@ const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
               : `${draft.length} visible tiles, ${unknown} need confirmation. Review the faces below.`}
           </p>
           {outcome?.gap && <label className="text-xs">
-            {zh ? `第 ${outcome.gap.index} 张后有空位，请确认` : `Check the gap after tile ${outcome.gap.index}`}
+            {outcome.gap.index === 0 ? (zh ? '请确认最左侧空位' : 'Check the leftmost gap')
+              : zh ? `第 ${outcome.gap.index} 张后有空位，请确认` : `Check the gap after tile ${outcome.gap.index}`}
             <select className="ml-2 rounded border p-1" value={gapChoice} onChange={e => { setGapChoice(e.target.value); setRecordDiscard(false); }}>
               <option value="">{zh ? '请选择' : 'Choose'}</option>
               <option value="empty">{zh ? '此处无牌' : 'There is no tile here'}</option>

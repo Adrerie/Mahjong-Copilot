@@ -1,6 +1,6 @@
 import { keyFromModelLabel, tableCandidates, tableDetector, uncertainDetection, type DetectionClass, type RawDetection, type TableCandidate } from './realTableDetector';
 import { FACE_HEIGHT, FACE_WIDTH, possibleDotPair, extendFace, faceCorners, frontRow, hasFourBambooMark, hasSevenBambooMark, printedMark,
-  rectifyFace, restoreDotFaces, turnCorners, rowForCrops, fitsOneFace, sideColumn } from './realTableFaces';
+  rectifyFace, restoreDotFaces, turnCorners, rowForCrops, fitsOneFace, sideColumn, matchSidePositions } from './realTableFaces';
 import { faceInk, matchTableFace, type FaceMatch, type TableSample } from './realTableReferences';
 
 export type Region = 'unassigned' | 'hand' | 'river' | 'ignore';
@@ -238,12 +238,14 @@ function reviewColumn(column: NonNullable<ReturnType<typeof paintColumn>>, detec
       x1: (x-w/2)/image.width, x2: (x+w/2)/image.width, y1: (y-h/2)/image.height, y2: (y+h/2)/image.height,
       key, reframed: true, region: 'unassigned', id: 0 });
   }
-  // Require a one-to-one match in vertical order. A single wide detection
-  // between two neighbours must not replace them both.
+  // Preserve every original position. A separate missed face remains
+  // unassigned and marked for review, never added to the front hand.
   reads.sort((a, b) => a.y1+a.y2-b.y1-b.y2);
-  if (reads.length !== group.length || group.some((b, i) =>
-    Math.abs(reads[i].y1+reads[i].y2-b.y1-b.y2)*image.height > size)) return;
-  group.forEach((b, i) => { boxes[b.id] = { ...reads[i], id: b.id }; });
+  const matched = matchSidePositions(group, reads, image.height, size);
+  if (!matched) return;
+  group.forEach((b, i) => { boxes[b.id] = { ...reads[matched[i]], id: b.id }; });
+  const missed = reads.find((_, i) => !matched.includes(i));
+  if (missed) boxes.push({ ...missed, id: boxes.length });
 }
 
 function reviewRow(
