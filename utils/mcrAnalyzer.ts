@@ -5,9 +5,9 @@
  */
 
 import { Tile, Meld, Suit, FanSuggestion, Language } from '../types';
-import { createTile, getTileKey, TEXT } from '../constants';
+import { createTile, getTileKey, MCR_12_FAN, MCR_24_FAN, MCR_88_FAN, SUIT_LABELS, TEXT } from '../constants';
 import { countTiles, countsToArray, getSuitCount, indexToTile } from './tileHelpers';
-import { calculateKokushiShanten, calculateShanten } from './shantenCalculator';
+import { calculateKokushiShanten, calculateShanten, knittedNumberSets, knittedShanten } from './shantenCalculator';
 import { recognizeMCRPatterns, calculateTotalFan, calculateMCRExtras } from './mcrPatterns';
 
 // ========== 辅助函数 ==========
@@ -132,6 +132,52 @@ const tileFromKey = (key: string): Tile => {
 
 
 
+/** 同一排列中的候选可任选，不同排列或字牌配额的方案不能混用。 */
+const knittedSuggestions = (tiles: number[], shanten: number, lang: Language): FanSuggestion[] => {
+  const zh = lang === 'zh';
+  const honors = [27, 28, 29, 30, 31, 32, 33].filter(i => !tiles[i]);
+  const labels = zh ? [...'东南西北白发中'] : ['East', 'South', 'West', 'North', 'White', 'Green', 'Red'];
+  const choice = (indices: number[], count: number) => {
+    const names = indices.map(i => {
+      if (i >= 27) return labels[i - 27];
+      const tile = indexToTile(i);
+      return zh ? tile.value + SUIT_LABELS.zh[tile.suit] : getTileKey(tile.suit, tile.value);
+    }).join(zh ? '、' : ', ');
+    return count === indices.length ? (zh ? `必补${names}` : `Need ${names}`)
+      : (zh ? `从「${names}」中任选${count}种` : `Choose ${count} from ${names}`);
+  };
+  const suggestions: FanSuggestion[] = [];
+  for (const pattern of [MCR_24_FAN.find(p => p.id === 'qiXingBuKao')!,
+    MCR_12_FAN.find(p => p.id === 'quanBuKao')!]) {
+    const plans = new Set<string>();
+    let required: number[] | undefined;
+    for (const set of knittedNumberSets) {
+      const numbers = set.filter(i => !tiles[i]);
+      for (const target of pattern.id === 'qiXingBuKao' ? [7] : [6, 5]) {
+        if (knittedShanten(9 - numbers.length, 7 - honors.length, target) !== shanten) continue;
+        const needHonors = Math.max(0, target - (7 - honors.length));
+        const needNumbers = shanten + 1 - needHonors;
+        const parts: string[] = [];
+        if (needHonors) parts.push(choice(honors, needHonors));
+        if (needNumbers) parts.push(choice(numbers, needNumbers));
+        plans.add(parts.join(zh ? '，同时' : ' and '));
+        const fixed = [...(needHonors === honors.length ? honors : []),
+          ...(needNumbers === numbers.length ? numbers : [])];
+        required = required ? required.filter(i => fixed.includes(i)) : fixed;
+      }
+    }
+    if (!plans.size) continue;
+    const name = zh ? pattern.nameZh : pattern.nameEn;
+    const patternDetails = [zh ? `${name}潜力（${pattern.fan}番），${shanten}向听`
+      : `${name} potential (${pattern.fan} fan), ${shanten} shanten`];
+    if (plans.size > 1) patternDetails.push(zh ? '以下方案任选其一' : 'Choose one of these plans');
+    suggestions.push({ name, baseFan: pattern.fan, fan: pattern.fan, probability: 0,
+      missingCount: shanten + 1, missingTiles: (required ?? []).map(indexToTile),
+      patternDetails: [...patternDetails, ...plans] });
+  }
+  return suggestions;
+};
+
 /**
  * MCR 分析主函数 - 分析当前手牌可能达成的番型
  * @param hand 手牌
@@ -147,7 +193,7 @@ export const analyzeMCR = (hand: Tile[], melds: Meld[], lang: Language, wallCoun
   const handCounts = countTiles(hand);
   const shanten = calculateShanten(hand, melds);
 
-  // 十三幺是最近的和牌方向时，不混入拆掉幺九字牌才能做的顺子建议。
+  // 同时保留并列最近的特殊方向，避免混入需要拆牌的顺子建议。
   if (!melds.length && (hand.length === 13 || hand.length === 14) && shanten >= 0 && shanten <= 3) {
     const tiles = countsToArray(handCounts);
     if (calculateKokushiShanten(tiles) === shanten) {
@@ -159,7 +205,39 @@ export const analyzeMCR = (hand: Tile[], melds: Meld[], lang: Language, wallCoun
       if (!required.some(i => tiles[i] >= 2)) {
         patternDetails.push(lang === 'zh' ? '还需任意一种幺九牌或字牌成对' : 'Also pair any terminal or honor');
       }
-      return [{ name: t.thirteenOrphans, baseFan: 88, fan: 88, probability: 0, missingTiles, patternDetails }];
+      suggestions.push({ name: t.thirteenOrphans, baseFan: 88, fan: 88, probability: 0,
+        missingCount: shanten + 1, missingTiles, patternDetails });
+    }
+    suggestions.push(...knittedSuggestions(tiles, shanten, lang));
+    if (suggestions.length) return suggestions;
+
+    // Nine Gates requires the exact 13-tile base BEFORE winning. A spare tile
+    // cannot stand in for a missing terminal. Show a nearby route, never score it here.
+    const zh = lang === 'zh';
+    for (const suit of [Suit.Man, Suit.Pin, Suit.Sou]) {
+      const counts = Array.from({ length: 9 }, (_, i) => handCounts.get(getTileKey(suit, i + 1)) ?? 0);
+      if (counts.reduce((a, b) => a + b, 0) < 11) continue;
+      const needed = (target: number[]) => target.flatMap((n, i) =>
+        Array.from({ length: Math.max(0, n - counts[i]) }, () => createTile(suit, i + 1)));
+      const base = needed([3, 1, 1, 1, 1, 1, 1, 1, 3]);
+      if (base.length <= 2) {
+        const label = SUIT_LABELS[lang][suit];
+        suggestions.push({ name: t.nineGates, baseFan: 88, fan: 88, probability: 0,
+          missingCount: base.length + 1, missingTiles: base,
+          patternDetails: [zh ? `和牌前须留 1112345678999${label}，再和任意${label}牌`
+            : `Keep 1112345678999 ${label} before winning on any ${label} tile`] });
+      }
+      const shifted = [0, 1, 2].map(start => needed(counts.map((_, i) =>
+        i >= start && i < start + 7 ? 2 : 0))).sort((a, b) => a.length - b.length);
+      if (shifted[0].length <= 2) {
+        const pattern = MCR_88_FAN.find(p => p.id === 'lianQiDui')!;
+        const choices = shifted.filter(s => s.length === shifted[0].length);
+        suggestions.push({ name: zh ? pattern.nameZh : pattern.nameEn, baseFan: 88, fan: 88, probability: 0,
+          missingCount: shifted[0].length, missingTiles: choices.length === 1 ? shifted[0] : [],
+          patternDetails: [zh ? '同一花色连续七对' : 'Seven consecutive pairs of one suit',
+            choices.map(group => group.map(t => zh ? t.value + SUIT_LABELS.zh[t.suit] : getTileKey(t.suit, t.value))
+              .join(zh ? '、' : ', ')).join(zh ? ' 或 ' : ' or ')] });
+      }
     }
   }
   
@@ -786,25 +864,24 @@ export const analyzeMCR = (hand: Tile[], melds: Meld[], lang: Language, wallCoun
   let pairs = 0;
   const singleTiles: Tile[] = [];
   counts.forEach((count, key) => {
-    if (count >= 2) pairs++;
-    if (count === 1) singleTiles.push(tileFromKey(key));
+    pairs += Math.floor(count / 2);
+    if (count % 2) singleTiles.push(tileFromKey(key));
   });
   
   const pairsNeeded = 7 - pairs;
-  const tilesNeededForQiDui = pairsNeeded;
-  
-  if (pairs >= 3 && melds.length === 0 && singleTiles.length >= pairsNeeded) {
-    const missingForQiDui = singleTiles.slice(0, Math.min(pairsNeeded, 4));
-    const baseProb = pairs >= 6 ? 90 : pairs >= 5 ? 75 : pairs >= 4 ? 55 : 35;
-    const adjustedProb = Math.max(10, baseProb - tilesNeededForQiDui * 8);
-    
+  if (pairs >= 3 && melds.length === 0 && pairsNeeded > 0 && pairsNeeded === shanten + 1 && singleTiles.length >= pairsNeeded) {
+    const zh = lang === 'zh';
+    const names = singleTiles.map(tile => !zh ? getTileKey(tile.suit, tile.value) : tile.suit === Suit.Zihai
+      ? '东南西北白发中'[tile.value - 1] : tile.value + SUIT_LABELS.zh[tile.suit]);
     suggestions.push({
       name: t.sevenPairs,
       baseFan: 24,
       fan: 24,
       probability: 0,
-      missingTiles: missingForQiDui,
-      patternDetails: [`${t.sevenPairs} (24)`, `已有${pairs}对，缺${pairsNeeded}张`]
+      missingCount: pairsNeeded,
+      missingTiles: singleTiles.length === pairsNeeded ? singleTiles : [],
+      patternDetails: [zh ? `已有${pairs}对，从${names.join('、')}中任选${pairsNeeded}种配对`
+        : `${pairs} pairs. Pair ${pairsNeeded} of ${names.join(', ')}`]
     });
   }
   
@@ -884,7 +961,7 @@ export const analyzeMCR = (hand: Tile[], melds: Meld[], lang: Language, wallCoun
   // 9. 妙手回春/海底捞月：只有「牌墙仅剩 1 张」这一已记录事实 + 13 张等效听牌形态才提示。
   //    其余牌墙张数不能确定末张，也不推断胜率（概率固定 0）。
   const effectiveTiles = hand.length + melds.length * 3;
-  if (wallCount === 1 && effectiveTiles === 13) {
+  if (wallCount === 1 && effectiveTiles === 13 && shanten === 0) {
     suggestions.push({
       name: lang === 'zh' ? '妙手回春/海底捞月' : 'Last Tile Draw/Claim',
       baseFan: 8,

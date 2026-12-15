@@ -88,8 +88,10 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
     const claim = calculateMCRTotalFan(completed, melds, 'claim', ctx);
     // Show a specific route only when it occurs in the scored completion. If both
     // sources qualify, do not attribute a draw-only pattern to a claimed tile.
-    const pattern = !firstDiscard && draw.eligibility === 'met' && draw.patterns
-      .filter(p => p.fan >= 6 && (claim.eligibility !== 'met' || claim.patterns.some(c => c.id === p.id)))
+    // A two-step example names its scoring source explicitly, unlike the live wait list.
+    const source = firstDiscard && claim.eligibility === 'met' ? claim : draw;
+    const pattern = source.eligibility === 'met' && source.patterns
+      .filter(p => p.fan >= 6 && (firstDiscard || claim.eligibility !== 'met' || claim.patterns.some(c => c.id === p.id)))
       .sort((a, b) => b.fan - a.fan)[0];
     return {
       selfDraw: { confirmedFan: draw.confirmedFan, eligibility: draw.eligibility },
@@ -215,7 +217,10 @@ export const analyzeGame = (state: GameState, lang: Language = 'en'): AnalysisRe
       warnings.push(zh ? '和牌来源未知，不求人/门前清未计' : 'Win source unknown; fully-concealed hand fan not counted');
     }
   } else {
-    suggestions = mode === GameMode.Sichuan ? analyzeSichuan(hand, melds, voidSuit, lang) : analyzeMCR(hand, melds, lang, wallCount ?? undefined);
+    // Match the suggested route to the tiles that remain after our discard.
+    const discardIndex = discard ? hand.indexOf(discard.tile) : -1;
+    const kept = discardIndex < 0 ? hand : hand.filter((_, i) => i !== discardIndex);
+    suggestions = mode === GameMode.Sichuan ? analyzeSichuan(hand, melds, voidSuit, lang) : analyzeMCR(kept, melds, lang, wallCount ?? undefined);
   }
   if (hasVoid) warnings.push(zh ? '尚有定缺牌或三门花色，不能和牌' : 'Void suit remains or all three suits are present; cannot win');
   const deadWait = !isWinning && hand.length + melds.length * 3 === 13 &&

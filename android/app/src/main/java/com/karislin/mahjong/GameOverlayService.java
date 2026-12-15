@@ -219,7 +219,10 @@ public class GameOverlayService extends Service {
             service.warningText = "";
             service.renderPanel();
             service.setBallIdle();
-            service.handler.postDelayed(service.retryGap, 260L);
+            // A call can leave a selected tile invisible through the first part
+            // of the animation. On auto-refresh, take the one retry halfway to
+            // the next normal capture. A manual tap keeps its short response.
+            service.handler.postDelayed(service.retryGap, service.automaticRequest ? REFRESH_MS / 2 : 260L);
             return true;
         }
         if (frameId.isEmpty()) {
@@ -234,8 +237,10 @@ public class GameOverlayService extends Service {
             service.setBallIdle();
             if (pause) service.pauseAuto();
         }
-        service.collapsedText = collapsed;
-        service.expandedText = expanded;
+        // A manual answer describes one frame only. Do not present it as a live wait.
+        String snapshot = !service.autoEnabled && !pause && !collapsed.isEmpty() ? "单次 · " : "";
+        service.collapsedText = snapshot + collapsed;
+        service.expandedText = snapshot + expanded;
         service.warningText = warning;
         service.renderPanel();
         service.scheduleRefresh();
@@ -513,7 +518,9 @@ public class GameOverlayService extends Service {
                 } else {
                     autoStarted = autoEnabled = true;
                     updateNotification();
-                    captureStartedAt = SystemClock.uptimeMillis();
+                    captureStartedAt = SystemClock.uptimeMillis() - REFRESH_MS;
+                    collapsedText = expandedText = "正在重看当前手牌…";
+                    warningText = "";
                     renderPanel();
                     scheduleRefresh();
                 }
@@ -600,6 +607,10 @@ public class GameOverlayService extends Service {
         autoEnabled = false;
         handler.removeCallbacks(refresh);
         if (automaticRequest && (captureRequested || pendingFrameId != null)) cancelRequest();
+        // A paused table may change under us (in particular after a call or kong).
+        // The next error, correction or manual capture will supply its own text.
+        collapsedText = expandedText = "刷新已暂停，点「识」重看手牌";
+        warningText = "";
         updateNotification();
         renderPanel();
     }

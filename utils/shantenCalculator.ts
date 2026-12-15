@@ -46,6 +46,13 @@ export const calculateKokushiShanten = (tiles: number[]): number => {
   return 13 - indices.filter(i => tiles[i] > 0).length - Number(indices.some(i => tiles[i] >= 2));
 };
 
+export const knittedNumberSets = KNITTED_PERMUTATIONS.map(permutation =>
+  permutation.flatMap((group, suit) => KNITTED_GROUPS[group].map(offset => suit * 9 + offset)));
+
+/** 固定最终字牌种数后，多出的字牌和数牌都不能占用另一类的名额。 */
+export const knittedShanten = (numbers: number, honors: number, targetHonors: number): number =>
+  13 - Math.min(numbers, 14 - targetHonors) - Math.min(honors, targetHonors);
+
 /**
  * 不靠（全不靠/七星不靠）与组合龙的向听。
  * 向听 = 最终暗手张数 − 能固定进最终牌型的牌张数 − 1。
@@ -60,10 +67,9 @@ const knittedSpecialShanten = (tiles: number[], melds: Meld[], best: number): nu
   // 不靠：三色各取 147/258/369 中的一组，张张不同，加七种字牌（不允许副露）。
   if (melds.length === 0) {
     const honors = tiles.slice(27).filter(count => count > 0).length;
-    const numbers = KNITTED_PERMUTATIONS.reduce((bestNumbers, permutation) => Math.max(bestNumbers,
-      [0, 1, 2].reduce((matched, suit) => matched +
-        KNITTED_GROUPS[permutation[suit]].filter(offset => tiles[suit * 9 + offset] > 0).length, 0)), 0);
-    best = Math.min(best, distance(numbers + honors));
+    const numbers = knittedNumberSets.reduce((max, set) =>
+      Math.max(max, set.reduce((n, i) => n + Number(tiles[i] > 0), 0)), 0);
+    for (const target of [5, 6, 7]) best = Math.min(best, knittedShanten(numbers, honors, target));
   }
 
   // 组合龙：三色分别凑齐 147/258/369 共 9 张，其余是一副面子加一对将（最多一副副露）。

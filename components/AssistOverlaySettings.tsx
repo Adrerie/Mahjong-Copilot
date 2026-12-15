@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { GameMode, GameState, Language } from '../types';
+import { GameMode, Suit, type GameState, type Language, type Meld } from '../types';
+import { createTile } from '../constants';
+import { overlayTileText } from '../utils/overlayFormatter';
 import {
   onOverlayFrame, onOverlayState, readOverlayStatus, requestOverlayPermission,
   startOverlay, stopOverlay, type OverlayStatus,
@@ -18,6 +20,16 @@ interface Props {
   onAdopt?: (outcome: OverlayFrameOutcome) => void;
 }
 
+function meldLabel(meld: Meld, zh: boolean) {
+  const first = meld.tiles[0];
+  if (meld.type === 'chi') {
+    const ranks = meld.tiles.map(t => t.value).sort((a, b) => a - b).join('');
+    return zh ? `已吃 ${ranks}${overlayTileText(first).slice(-1)}` : `Chow ${first.suit}${ranks}`;
+  }
+  if (meld.type === 'gang') return zh ? `已${meld.kongKind === 'concealed' ? '暗' : '明'}杠 ${overlayTileText(first)}` : `Kong ${first.suit}${first.value}`;
+  return zh ? `已碰 ${overlayTileText(first)}` : `Pung ${first.suit}${first.value}`;
+}
+
 const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
   const zh = lang === 'zh';
   const [status, setStatus] = useState<OverlayStatus | null>(null);
@@ -32,6 +44,11 @@ const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
   const [river, setRiver] = useState<RiverSlot[]>([]);
   const [recordDiscard, setRecordDiscard] = useState(false);
   const [newRound, setNewRound] = useState(false);
+  const [meldKind, setMeldKind] = useState<'chi' | 'pong' | 'exposed' | 'concealed'>('pong');
+  const [meldKey, setMeldKey] = useState('');
+  const meldTiles = TILE_OPTIONS.filter(t => meldKind === 'chi'
+    ? t.suit !== Suit.Zihai && t.value <= 7
+    : mode !== GameMode.Sichuan || t.suit !== Suit.Zihai);
   const stable = useRef<OverlayFrameOutcome | null>(null);
   const previous = outcome?.previous;
   const keys = reviewedHandKeys(draft, outcome?.gap?.index ?? null, gapChoice);
@@ -53,6 +70,8 @@ const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
     setRiver(outcome?.river ?? []);
     setRecordDiscard(false);
     setNewRound(false);
+    setMeldKind('pong');
+    setMeldKey('');
     setGapChoice(outcome?.gap?.face === null ? 'empty' : outcome?.gap?.face ?? '');
     setEditing(false);
   }, [outcome]);
@@ -62,14 +81,28 @@ const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
     setDraft(previous => previous.map(s => s.index === index ? { ...s, key: key || null } : s));
   };
 
-  const confirmSlots = async (checkedRiver = river) => {
-    if (unknown || (outcome?.gap && !gapChoice)) return;
+  const needsReview = unknown > 0 || (Boolean(outcome?.gap) && !gapChoice);
+  const confirmSlots = async (checkedRiver = river, confirmedMeld?: Meld) => {
+    if (needsReview) return;
     const gap = outcome?.gap && { index: outcome.gap.index, face: gapChoice === 'empty' ? null : gapChoice };
     const next = await confirmOverlaySlots(draft, { mode, lang, previous: outcome?.previous }, gap,
-      { river: checkedRiver, newRound, confirmedDiscard: recordDiscard ? proposedDiscard : undefined });
+      { river: checkedRiver, newRound, confirmedMeld, visibleMelds: outcome?.visibleMelds,
+        confirmedDiscard: recordDiscard ? proposedDiscard : undefined });
     if (next.applied) stable.current = next;
     setOutcome(next);
     setNote(next.note);
+  };
+
+  const confirmManualMeld = () => {
+    const first = meldTiles.find(t => t.key === meldKey);
+    if (!first) return;
+    const kong = meldKind === 'exposed' || meldKind === 'concealed';
+    const tiles = Array.from({ length: kong ? 4 : 3 }, (_, i) =>
+      createTile(first.suit, first.value + (meldKind === 'chi' ? i : 0)));
+    const meld: Meld = kong
+      ? { id: tiles[0].id, type: 'gang', kongKind: meldKind, tiles }
+      : { id: tiles[0].id, type: meldKind, tiles };
+    void confirmSlots(river, meld);
   };
 
   const refresh = useCallback(async () => {
@@ -175,7 +208,7 @@ const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
         <div className="text-lg font-black">{view.headline}</div>
         {view.summary && <div className="whitespace-pre-line">{view.summary}</div>}
         {!!outcome.riverCheck?.length && <div className="mt-2">
-          <div className="flex gap-2">{outcome.riverCheck.map(slot =>
+          <div className="flex flex-wrap gap-2">{outcome.riverCheck.map(slot =>
             <img key={slot.index} src={slot.preview} className="h-14 rounded" alt={zh ? '疑似已出待牌' : 'Possible discard'} />)}</div>
           <button type="button" className="mc-btn mt-2" onClick={() => void confirmSlots(
             river.map(slot => ({ ...slot, included: outcome.riverCheck.includes(slot) })))}>
@@ -197,6 +230,36 @@ const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
             'Share just your game. Tap the floating ball for advice. Processing stays on your device.')}
       </p>}
       {note && note !== outcome?.view?.headline && <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-950" role="status">{note}</p>}
+      {!!outcome?.meldOptions?.length && <div className="flex flex-col gap-2">
+        <p className="text-sm font-bold">{zh ? '选择刚才吃、碰或杠的牌，重新分析' : 'Select your meld to recalculate'}</p>
+        <div className="flex flex-wrap gap-2">
+          {outcome.meldOptions.map(meld => (
+            <button key={meld.id} type="button" className="mc-btn" disabled={!draft.length || needsReview}
+              onClick={() => void confirmSlots(river, meld)}>
+              {meldLabel(meld, zh)}
+            </button>
+          ))}
+        </div>
+      </div>}
+      {outcome?.needsMeld === true && !outcome.meldOptions?.length && <fieldset>
+        <legend className="text-sm font-bold">{zh ? '确认刚才的副露' : 'Confirm your meld'}</legend>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <select className="rounded-lg border p-2" aria-label={zh ? '副露类型' : 'Meld type'} value={meldKind}
+            onChange={e => { setMeldKind(e.target.value as typeof meldKind); setMeldKey(''); }}>
+            {mode === GameMode.MCR && <option value="chi">{zh ? '吃' : 'Chow'}</option>}
+            <option value="pong">{zh ? '碰' : 'Pung'}</option>
+            <option value="exposed">{zh ? '明杠' : 'Exposed kong'}</option>
+            <option value="concealed">{zh ? '暗杠' : 'Concealed kong'}</option>
+          </select>
+          <select className="rounded-lg border p-2" aria-label={zh ? '副露牌面' : 'Meld tile'} value={meldKey}
+            onChange={e => setMeldKey(e.target.value)}>
+            <option value="">{meldKind === 'chi' ? (zh ? '选顺子首张' : 'Lowest tile') : (zh ? '选牌面' : 'Choose tile')}</option>
+            {meldTiles.map(t => <option key={t.key} value={t.key}>{zh ? t.name : t.key}</option>)}
+          </select>
+          <button type="button" className="mc-btn" disabled={!meldKey || !draft.length || needsReview}
+            onClick={confirmManualMeld}>{zh ? '确认副露并分析' : 'Confirm and analyze'}</button>
+        </div>
+      </fieldset>}
       {view && <div className="flex flex-wrap gap-2">
         {outcome.state && onAdopt && <button type="button" className="mc-btn" onClick={() => onAdopt(outcome)}>
           {zh ? '用这手牌' : 'Use this hand'}
@@ -236,7 +299,7 @@ const AssistOverlaySettings = ({ mode, lang, entry, onAdopt }: Props) => {
             <input type="checkbox" checked={newRound} onChange={e => { setNewRound(e.target.checked); setRecordDiscard(false); }} />
             {zh ? ' 另开新局，清除旧牌河和副露' : ' Start fresh without previous discards or melds'}
           </label>
-          <button className="mc-btn self-start" disabled={unknown > 0 || (Boolean(outcome?.gap) && !gapChoice)} onClick={() => void confirmSlots()}>
+          <button className="mc-btn self-start" disabled={needsReview} onClick={() => void confirmSlots()}>
             {zh ? '确认并分析' : 'Confirm tiles and analyze'}
           </button>
         </div>

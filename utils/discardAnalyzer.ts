@@ -84,7 +84,7 @@ const followUp = (option: DiscardOption, hand: Tile[], melds: Meld[], used: numb
         const source = result.claim.eligibility === 'met' ? 'claim' : 'selfDraw';
         const { eligibility, confirmedFan } = result[source];
         if (eligibility === 'met' && (!finish || confirmedFan > finish.confirmedFan)) {
-          finish = { draw, discard, wait, source, confirmedFan, copies: 0, kinds: 0 };
+          finish = { draw, discard, wait, source, confirmedFan, pattern: result.pattern, copies: 0, kinds: 0 };
         }
       }
       if (!finish || compareWaits(value, best) >= 0) continue;
@@ -273,6 +273,22 @@ export const calculateBestDiscard = (
       direction = zh ? `进张相同，保留${first.pattern.name}方向` : `Equal draws. Keep the ${first.pattern.name} route.`;
       best = first.option;
       second = routes[1].option;
+    } else {
+      // A newly drawn tile appears last. Do not let that order decide which
+      // connected tile to break when a lone honor has exactly the same draws.
+      const sameDraws = tied.filter(o => o.improving.every((t, i) =>
+        tileToIndex(t) === tileToIndex(best.improving[i])));
+      const loneHonor = sameDraws.filter(o => o.tile.suit === Suit.Zihai &&
+        !hand.some(t => t !== o.tile && t.suit === Suit.Zihai && t.value === o.tile.value))
+        .sort((a, b) => a.tile.value - b.tile.value)[0];
+      const connected = sameDraws.some(o => o.tile.suit !== Suit.Zihai &&
+        hand.some(t => t !== o.tile && t.suit === o.tile.suit && Math.abs(t.value - o.tile.value) <= 2));
+      if (loneHonor && connected) {
+        if (loneHonor !== best) second = best;
+        best = loneHonor;
+        direction = zh ? '进张完全相同，先打孤张字牌，保留搭子'
+          : 'Identical draws. Drop the lone honor and keep connected tiles.';
+      }
     }
   }
   const waitReason = (option: DiscardOption) => {

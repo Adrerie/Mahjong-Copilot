@@ -45,7 +45,7 @@ const runs = (on: Uint8Array, minLength: number): Array<[number, number]> => {
  * Locate the bottom ivory band. Late in a round the river can also span a third of the
  * screen, so bridge short breaks inside printed faces but stop at the gap above the hand.
  */
-export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: number): HandSlot[] => {
+const scanHandRow = (data: Uint8ClampedArray, width: number, height: number, openMelds: number) => {
   let y0 = -1, y1 = -1;
   for (let y = height - 1; y >= Math.floor(height * 0.6); y--) {
     if (y0 >= 0 && y0 - y > height * 0.04) break;
@@ -96,8 +96,42 @@ export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: nu
     else groups.push([a, b]);
   }
 
+  // A confirmed meld has two upright exposed tiles with green bases below their faces.
+  // Ordinary tiles have the green strip above the face, so a fresh deal stays intact.
+  let handStart = 0, visible = 0;
+  if (openMelds >= 1 && openMelds <= 4 && Number.isInteger(openMelds) && groups.length) {
+    const pitch = tileWidth * 1.03;
+    const start = groups[0][0];
+    const y = y1 - Math.round(bandHeight * .08);
+    const greenBase = (x: number) => {
+      const p = (y * width + Math.round(x)) * 4;
+      return data[p + 1] > 105 && data[p + 1] > data[p] + 30 && data[p + 2] < 50;
+    };
+    // After a pass, the extra group offered on the preceding frame is absent.
+    // Keep the already exposed groups even when the last possible group is missing.
+    while (visible < openMelds &&
+      [0.5, 1.5, 2.5].filter(offset => greenBase(start + (3 * visible + offset) * pitch)).length >= 2) {
+      visible++;
+    }
+    if (visible) {
+      // Recompute the pitch from the first concealed face. A sideways tile changes
+      // the exposed group's width enough to shift the first few glyphs.
+      const boundary = start + 3 * visible * pitch;
+      const radius = Math.round(tileWidth * .25);
+      // The first concealed tile may be raised. Its bottom is then empty, but
+      // the vertical seam next to the exposed group still marks its left edge.
+      handStart = raw.find(([left]) => Math.abs(left - boundary) <= radius)?.[0] ?? 0;
+      if (!handStart) {
+        for (let x = Math.round(boundary) - radius; x <= boundary + radius && x < width; x++) {
+          if (paleAt(data, x, y, width)) { handStart = x; break; }
+        }
+      }
+      if (!handStart) handStart = Math.round(boundary);
+    }
+  }
   const slots: HandSlot[] = [];
-  for (const [left, right] of groups) {
+  for (const [groupStart, right] of groups) {
+    const left = Math.max(groupStart, handStart);
     const groupWidth = right - left + 1;
     if (groupWidth < tileWidth * 0.6) continue;
     const count = Math.max(1, Math.round(groupWidth / (tileWidth * 1.03)));
@@ -124,8 +158,11 @@ export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: nu
       slots.push({ center, top, width: tileWidth, height: bandHeight });
     }
   }
-  return slots;
+  return { slots, exposedCount: visible };
 };
+
+export const scanHandSlots = (data: Uint8ClampedArray, width: number, height: number, openMelds = 0): HandSlot[] =>
+  scanHandRow(data, width, height, openMelds).slots;
 
 /** A full tile-sized hole while a separate drawn tile is visible. */
 export const findInteriorHandGap = (slots: HandSlot[], frameWidth?: number): number | null => {
@@ -142,10 +179,10 @@ export const findInteriorHandGap = (slots: HandSlot[], frameWidth?: number): num
     const step = (slots[i].center - slots[i - 1].center) / slots[i].width;
     if (step > 1.7 && step < 2.4) return i;
   }
-  // With no melds the full row is centred. Only flag a leading hole if the draw is
-  // present and the left margin exceeds the right by one whole tile.
-  if (slots.length === 13 && frameWidth) {
-    const offset = (slots[0].center - (frameWidth - last.center)) / last.width;
+  // Each exposed group takes three spaces, including a kong with a stacked tile.
+  // The draw is separated, so compare the two margins after removing those spaces.
+  if (frameWidth && pitch > 0.9 && pitch < 1.15) {
+    const offset = (slots[0].center - (frameWidth - last.center)) / last.width - (13 - slots.length) * pitch;
     if (offset > 0.75 && offset < 1.3) return 0;
   }
   return null;
@@ -154,6 +191,7 @@ export const findInteriorHandGap = (slots: HandSlot[], frameWidth?: number): num
 export interface GameHandScan {
   slots: ScreenshotTile[];
   gapIndex: number | null;
+  exposedCount: number;
 }
 
 /** Dark letterbox bars can contain the floating panel or a small status label. */
@@ -214,12 +252,12 @@ export const prepareGameFrame = (bitmap: ImageBitmap): PreparedGameFrame => {
   return { canvas, pixels: ctx.getImageData(0, 0, w, canvas.height) };
 };
 
-export const recognizeGameHand = async (file: File | ImageBitmap | PreparedGameFrame): Promise<GameHandScan> => {
+export const recognizeGameHand = async (file: File | ImageBitmap | PreparedGameFrame, openMelds = 0): Promise<GameHandScan> => {
   const bitmap = 'canvas' in file ? file : file instanceof File ? await createImageBitmap(file) : file;
   try {
     const frame = 'canvas' in bitmap ? bitmap : prepareGameFrame(bitmap);
     const { canvas, pixels: { data: pixels } } = frame;
-    const geometry = scanHandSlots(pixels, canvas.width, canvas.height);
+    const { slots: geometry, exposedCount } = scanHandRow(pixels, canvas.width, canvas.height, openMelds);
     const verified = loadVerifiedGameGlyphs();
     const thumb = document.createElement('canvas');
     thumb.width = 96;
@@ -233,7 +271,7 @@ export const recognizeGameHand = async (file: File | ImageBitmap | PreparedGameF
       return { index, key: face.key, suggested: face.key, distance: face.distance,
         glyph: face.glyph, candidates: face.candidates, preview: thumb.toDataURL('image/jpeg', .78) };
     });
-    return { slots, gapIndex: findInteriorHandGap(geometry, canvas.width) };
+    return { slots, exposedCount, gapIndex: findInteriorHandGap(geometry, canvas.width) };
   } finally {
     if (bitmap !== file && 'close' in bitmap) bitmap.close();
   }

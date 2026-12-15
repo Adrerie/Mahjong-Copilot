@@ -66,6 +66,7 @@ export interface FanSuggestion {
   baseFan: number; // Fan of the main pattern
   probability: number; // 0-100
   missingTiles: Tile[]; // Tiles needed to complete this pattern
+  missingCount?: number; // Some draws are alternatives. Only mandatory tiles are listed above.
   patternDetails: string[]; // e.g. ["Mixed Triple Chow (8)", "All Simples (2)"]
   description?: string;
   /** 四川模式用「3 指数番 · 8 倍」这类文本替代「N 番」显示；国标不设置该字段。 */
@@ -104,7 +105,7 @@ export interface AnalysisResult {
     /** 一向听时，能转入够番听口的未见进张，以及其中一个例子。 */
     improvement?: {
       kinds: number; copies: number; draw: Tile; discard: Tile; wait: Tile;
-      source: 'selfDraw' | 'claim'; confirmedFan: number;
+      source: 'selfDraw' | 'claim'; confirmedFan: number; pattern?: string;
     };
   };
   alternativeDiscard?: AnalysisResult['bestDiscard'];

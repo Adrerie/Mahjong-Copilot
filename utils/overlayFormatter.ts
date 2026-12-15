@@ -85,7 +85,7 @@ const routeLabel = (result: AnalysisResult, mode: GameMode, lang: Language): str
   if (mode === GameMode.Sichuan && result.suggestions.some(s => s.name === TEXT[lang].huaZhu)) {
     return zh ? '先打完定缺花色' : 'Discard the void suit first';
   }
-  if (best?.improvement) return zh ? '路线：兼顾听口和番值' : 'Route: wait width and fan';
+  if (best?.improvement) return '';
   if (best?.shantenAfter === 0 && mode === GameMode.MCR) return '';
   if (best) return zh ? '路线：牌效率优先' : 'Route: efficiency';
   if (mode === GameMode.Sichuan) return zh ? '路线：保留两门有效牌' : 'Route: keep the two playable suits';
@@ -163,10 +163,13 @@ export const formatOverlayAnalysis = (
     const alt = result.alternativeDiscard;
     const plan = result.bestDiscard.improvement;
     if (plan) {
+      // The example is scored for a specific next draw. Other routes are only potential.
+      patternLine = '';
       const action = alt?.shantenAfter === 0
         ? (zh ? '原听口8番待核，先改良' : 'Reshape for 8 fan')
         : (zh ? '差1步听牌' : '1-shanten');
-      summary = action + (zh ? `\n够番进张${plan.kinds}种，未见${plan.copies}张`
+      const goal = plan.pattern ? (zh ? ` · ${plan.pattern}方向` : ` · Aim for ${plan.pattern}`) : '';
+      summary = action + goal + (zh ? `\n够番进张${plan.kinds}种，未见${plan.copies}张`
         : `\n${plan.kinds} kinds / ${plan.copies} unseen can set up 8 fan`);
       detailLines.push(improvementExample(plan, lang));
     }
@@ -209,6 +212,20 @@ export const formatOverlayAnalysis = (
       else if (mcr) detailLines.push(zh
         ? `${name} · 未见${remaining}张 · 自摸${format(mcr.selfDraw)} / 点和${format(mcr.claim)}`
         : `${name} · ${remaining} unseen · draw ${format(mcr.selfDraw)} / claim ${format(mcr.claim)}`);
+    }
+  }
+  if (mode === GameMode.MCR && !result.isWinning && result.status !== 'deadWait') {
+    const special = result.suggestions.filter(s => s.missingCount != null);
+    if (special.length && !result.waitingTiles.length) {
+      const first = special[0];
+      patternLine = special.map(s => zh ? `${s.name}方向 · ${s.fan}番潜力` : `${s.name} · ${s.fan} fan potential`).join(' / ');
+      if (!result.bestDiscard?.improvement && !summary.includes(first.name)) {
+        summary += zh ? `\n${first.name}方向 · 还需${first.missingCount}张成牌`
+          : `\n${first.name} · ${first.missingCount} more to complete`;
+      }
+      const missing = first.missingTiles.map(t => zh ? overlayTileText(t) : `${t.value}${t.suit}`);
+      if (missing.length) detailLines.push((zh ? '必需牌 ' : 'Required tiles ') + missing.join(' / '));
+      detailLines.push(...first.patternDetails.filter(s => !/向听|shanten/.test(s)));
     }
   }
   if (mode === GameMode.Sichuan && result.improvingDrawsNote) {

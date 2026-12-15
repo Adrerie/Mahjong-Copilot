@@ -44,6 +44,8 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose, photoPane
   const mcr = result.mode === GameMode.MCR;
   const beforeDraw = result.improvingDraws !== undefined;
   const best = beforeDraw ? undefined : result.bestDiscard;
+  const suggestions = !result.isWinning && best?.improvement
+    ? result.suggestions.filter(s => s.missingCount != null) : result.suggestions;
   const alternative = best && result.alternativeDiscard;
   const waits = result.waitingTiles;
   const live = waits.filter(w => w.remaining > 0);
@@ -110,7 +112,10 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose, photoPane
                   ? '先尽快听牌，速度相同时多留有用牌。'
                   : best.reason === 'Minimize shanten, then maximize improving draws'
                     ? 'Get closer to ready, then keep more useful draws.' : best.reason}</p>}
-                {best.improvement && <p>{improvementExample(best.improvement, lang, tileName)}</p>}
+                {best.improvement && <p>
+                  {best.improvement.pattern && (zh ? `${best.improvement.pattern}方向 · ` : `Aim for ${best.improvement.pattern} · `)}
+                  {improvementExample(best.improvement, lang, tileName)}
+                </p>}
               </>}
               {beforeDraw && !waits.length && !!draws?.length && <p>{zh ? '留意 ' : 'Look for '}{options(draws)}</p>}
               {beforeDraw && !waits.length && <p className="text-blue-100">{zh ? '摸牌后再看打哪张。' : 'Draw before choosing a discard.'}</p>}
@@ -182,17 +187,19 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose, photoPane
           </details>}
           {photoPanel && <PhotoCopilot panel={photoPanel} lang={lang} onPublished={onPhotoPublished} />}
 
-          {!!result.suggestions.length && <section className="space-y-2">
+          {!!suggestions.length && <section className="space-y-2">
             <h3 className="font-black text-[#1A237E]">{result.isWinning
               ? (zh ? '本次计番明细' : 'Scoring details')
               : (zh ? '可考虑的方向 · 尚未计番' : 'Potential patterns · not yet scored')}</h3>
             {result.isWinning && !mcr && <p>{zh ? '仅按这次和牌估算，未结算整局。' : 'Single win estimate, excluding full settlement.'}</p>}
-            {result.suggestions.map((sug, i) => (
+            {suggestions.map((sug, i) => (
               <details key={i} open={!!result.isWinning} className="rounded-xl border border-gray-100 bg-white px-3">
                 <summary className={disclosure}>
                   {sug.name}
                   {!result.isWinning && sug.name !== t.huaZhu && (zh ? ' · 潜力' : ' · potential')}
                   {' '}<span className="text-pink-700">{sug.scoreText || `${sug.fan} ${t.fan}`}</span>
+                  {sug.missingCount != null && <span className="text-xs font-medium"> {zh
+                    ? `· 还需${sug.missingCount}张成牌` : `· ${sug.missingCount} more to complete`}</span>}
                 </summary>
                 <div className="space-y-2 pb-3">
                   <div className="flex flex-wrap gap-1">
@@ -200,7 +207,8 @@ const AnalysisResultModal: React.FC<Props> = ({ result, lang, onClose, photoPane
                       <span key={j} className="text-xs leading-5 bg-blue-50 text-blue-900 px-2 py-1 rounded">{detail}</span>)}
                   </div>
                   {!!sug.missingTiles.length && <div className="flex items-center flex-wrap gap-1">
-                    <span className="text-xs">{t.missing} {sug.missingTiles.length}</span>
+                    <span className="text-xs">{sug.missingCount == null ? `${t.missing} ${sug.missingTiles.length}`
+                      : zh ? '必需牌' : 'Required tiles'}</span>
                     {sug.missingTiles.map((tile, j) =>
                       <div key={j} className="w-8"><TileUI tile={tile} size="responsive" /></div>)}
                   </div>}
